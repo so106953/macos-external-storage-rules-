@@ -824,14 +824,21 @@ sync_game_dock_folder() {
   fi
   local tmp_plist="$STATE_DIR/dock_sync_$$.plist"
   local py_rc=0
-  /usr/bin/defaults export com.apple.dock - | /usr/bin/python3 - "$want_present" "$VOL/游戏" "$tmp_plist" <<'PY' || py_rc=$?
+  /usr/bin/python3 - "$want_present" "$VOL/游戏" "$tmp_plist" <<'PY' || py_rc=$?
 import plistlib
+import subprocess
 import sys
 from urllib.parse import quote, unquote
 
 want_present, target_dir, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
-raw = sys.stdin.buffer.read()
-data = plistlib.loads(raw) if raw else {}
+proc = subprocess.run(
+    ["/usr/bin/defaults", "export", "com.apple.dock", "-"],
+    capture_output=True,
+    check=False,
+)
+if proc.returncode != 0 or not proc.stdout:
+    sys.exit(0)
+data = plistlib.loads(proc.stdout)
 others = list(data.get("persistent-others", []))
 target_norm = target_dir.rstrip("/")
 
