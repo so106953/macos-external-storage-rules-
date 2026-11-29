@@ -50,6 +50,7 @@ sync_pair() {
 sync_pair "$HOME_ROOT/Library/Application Support/ExternalDiskStartup/storage-sync-router.sh" "$REPO_DIR/macos-router/storage-sync-router.sh"
 sync_pair "$HOME_ROOT/Library/Application Support/ExternalDiskStartup/launch-when-ready.sh" "$REPO_DIR/macos-router/launch-when-ready.sh"
 sync_pair "$VOL/全机软件外置存储规则说明.md" "$REPO_DIR/全机软件外置存储规则说明.md"
+sync_pair "$VOL/外置存储与跨电脑使用说明.md" "$REPO_DIR/README.md"
 sync_pair "$HOME_ROOT/.gemini/config/GEMINI.md" "$REPO_DIR/rules/GEMINI.md"
 sync_pair "$HOME_ROOT/.codex/AGENTS.md" "$REPO_DIR/rules/AGENTS.md"
 sync_pair "$HOME_ROOT/.claude/CLAUDE.md" "$REPO_DIR/rules/CLAUDE.md"
