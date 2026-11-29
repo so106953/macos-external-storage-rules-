@@ -89,8 +89,8 @@
 ### 方法 B：不插旧硬盘，从 GitHub 下载部署（适合新电脑或重新初始化）
 1. 在新 Mac 打开终端，先从 GitHub 克隆仓库并运行安装脚本：
    ```bash
-   git clone git@github.com:so106953/macos-external-storage-rules.git
-   cd macos-external-storage-rules
+   git clone git@github.com:so106953/macos-external-storage-rules-.git
+   cd macos-external-storage-rules-
    bash install.sh
    ```
 2. 再插上已格式化为 APFS、卷名为 `wenjian` 的外置硬盘，并按方法 A 第 4 步完成一次权限勾选即可。
