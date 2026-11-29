@@ -59,7 +59,7 @@
 
 1. 在 Chrome 打开新建仓库页面：`https://github.com/new`（如未登录请先登录 `so106953`）。
 2. 按以下内容填写：
-   - **Repository name**：`macos-external-storage-rules`
+   - **Repository name**：`macos-external-storage-rules-`
    - **Description**：`macOS 全机软件与游戏外置存储规则包（跨设备一键部署 + 自动同步）`
    - **可见性**：选择 **Private（私有）**
    - **Initialize this repository**：**全部不要勾选**（不加 README、不加 `.gitignore`、不加 license）。
