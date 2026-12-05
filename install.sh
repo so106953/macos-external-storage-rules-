@@ -16,6 +16,7 @@ SUPPORT_DIR="$CURRENT_HOME/Library/Application Support/ExternalDiskStartup"
 APP_DIR="$SUPPORT_DIR/ExternalStorageRouter.app"
 LAUNCH_AGENT_DIR="$CURRENT_HOME/Library/LaunchAgents"
 LAUNCH_AGENT_PLIST="$LAUNCH_AGENT_DIR/com.chuck.external-storage-router.plist"
+AI_PROXY_LAUNCHER_PLIST="$LAUNCH_AGENT_DIR/com.chuck.ai-proxy-launcher.plist"
 LOG_DIR="$CURRENT_HOME/Library/Logs"
 
 copy_with_backup() {
@@ -74,7 +75,8 @@ echo ">>> [3/5] 部署统一外置路由脚本..."
 mkdir -p "$SUPPORT_DIR" "$LOG_DIR"
 cp -p "$SCRIPT_DIR/macos-router/storage-sync-router.sh" "$SUPPORT_DIR/storage-sync-router.sh"
 cp -p "$SCRIPT_DIR/macos-router/launch-when-ready.sh" "$SUPPORT_DIR/launch-when-ready.sh"
-chmod +x "$SUPPORT_DIR/storage-sync-router.sh" "$SUPPORT_DIR/launch-when-ready.sh"
+cp -p "$SCRIPT_DIR/macos-router/ai-proxy-launcher.sh" "$SUPPORT_DIR/ai-proxy-launcher.sh"
+chmod +x "$SUPPORT_DIR/storage-sync-router.sh" "$SUPPORT_DIR/launch-when-ready.sh" "$SUPPORT_DIR/ai-proxy-launcher.sh"
 
 echo ">>> [4/5] 检查或构建 ExternalStorageRouter.app..."
 if [ ! -d "$APP_DIR" ] || [ "$REBUILD_APP" -eq 1 ]; then
@@ -95,11 +97,15 @@ fi
 echo ">>> [5/5] 注册并启动 LaunchAgent 守护服务..."
 mkdir -p "$LAUNCH_AGENT_DIR"
 /usr/bin/sed "s|__HOME__|$CURRENT_HOME|g" "$SCRIPT_DIR/macos-router/LaunchAgent.plist.template" > "$LAUNCH_AGENT_PLIST"
+/usr/bin/sed "s|__HOME__|$CURRENT_HOME|g" "$SCRIPT_DIR/macos-router/com.chuck.ai-proxy-launcher.plist.template" > "$AI_PROXY_LAUNCHER_PLIST"
 
 UID_NUM="$(/usr/bin/id -u)"
 /bin/launchctl bootout "gui/$UID_NUM" "$LAUNCH_AGENT_PLIST" >/dev/null 2>&1 || true
 /bin/launchctl bootstrap "gui/$UID_NUM" "$LAUNCH_AGENT_PLIST"
 /bin/launchctl kickstart -k "gui/$UID_NUM/com.chuck.external-storage-router"
+
+/bin/launchctl bootout "gui/$UID_NUM" "$AI_PROXY_LAUNCHER_PLIST" >/dev/null 2>&1 || true
+/bin/launchctl bootstrap "gui/$UID_NUM" "$AI_PROXY_LAUNCHER_PLIST"
 
 cat <<'EOF'
 
