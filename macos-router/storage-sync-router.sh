@@ -67,9 +67,9 @@ is_recently_modified() {
 }
 
 if [ -z "${ROUTER_FORCE_MOUNT_STATE:-}" ] && [ -z "${ROUTER_TEST_HOME:-}" ] && ! is_volume_mounted; then
-  boot_sec="$(/usr/sbin/sysctl -n kern.boottime 2>/dev/null | /usr/bin/awk -F'[ ,=]+' '{print $4}')"
+  boot_sec="$(/usr/sbin/sysctl -n kern.boottime 2>/dev/null | /usr/bin/awk -F'sec = ' '{print $2}' | /usr/bin/awk -F',' '{print $1}' | /usr/bin/tr -d ' ')"
   now_sec="$(/bin/date +%s)"
-  if [ -n "$boot_sec" ] && [ $((now_sec - boot_sec)) -lt 90 ]; then
+  if [[ "$boot_sec" =~ ^[0-9]+$ ]] && [[ "$now_sec" =~ ^[0-9]+$ ]] && [ $((now_sec - boot_sec)) -lt 90 ]; then
     for _ in 1 2 3 4 5; do
       /bin/sleep 1
       is_volume_mounted && break
@@ -572,10 +572,25 @@ route_if_present "$HOME_ROOT/.cache/uv" "$VOL/缓存/uv"
 route_if_present "$HOME_ROOT/Library/Caches/Homebrew" "$VOL/缓存/Homebrew"
 route_if_present "$HOME_ROOT/Library/Caches/go-build" "$VOL/缓存/go-build"
 
-# 8. 应用日志外置
-route_optional_cache "$HOME_ROOT/Library/Logs" "$HOME_ROOT/Library/Logs/com.openai.codex" "$VOL/日志/com.openai.codex"
-route_optional_cache "$HOME_ROOT/Library/Logs" "$HOME_ROOT/Library/Logs/Antigravity" "$VOL/日志/Antigravity"
-route_optional_cache "$HOME_ROOT/Library/Logs" "$HOME_ROOT/Library/Logs/Claude" "$VOL/日志/Claude"
+# 8. 应用日志安全归档（Electron 应用启动强依赖 ~/Library/Logs/<App> 为内置盘真实目录，禁止软链接穿透）
+sync_local_logs_safe() {
+  local local_dir="$1"
+  local ext_dir="$2"
+  if [ -L "$local_dir" ]; then
+    rm -f "$local_dir"
+    mkdir -p "$local_dir"
+  elif [ ! -d "$local_dir" ]; then
+    mkdir -p "$local_dir"
+  fi
+  if is_volume_mounted; then
+    mkdir -p "$ext_dir"
+    /usr/bin/rsync -a "$local_dir/" "$ext_dir/" 2>/dev/null || true
+    /usr/bin/find "$local_dir" -type f -mtime +7 -exec rm -f {} + 2>/dev/null || true
+  fi
+}
+sync_local_logs_safe "$HOME_ROOT/Library/Logs/com.openai.codex" "$VOL/日志/com.openai.codex"
+sync_local_logs_safe "$HOME_ROOT/Library/Logs/Antigravity" "$VOL/日志/Antigravity"
+sync_local_logs_safe "$HOME_ROOT/Library/Logs/Claude" "$VOL/日志/Claude"
 
 clean_stale_local_temp() {
   local scan_dir=""
