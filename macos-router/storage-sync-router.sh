@@ -1047,8 +1047,48 @@ sync_game_platforms_and_runtime
 sync_finder_shortcuts_if_permitted
 sync_game_dock_folder
 
-# 10. 长效清扫超过 24 小时的中断下载与包解压残骸，以及无外置盘时终极断链清扫
+clean_stale_app_update_installers() {
+  local caches_dir="$HOME_ROOT/Library/Caches"
+  [ -d "$caches_dir" ] || return 0
+
+  local item update_dir
+  # 1. Antigravity 桌面版 / IDE 版残留更新包（超过 3 天且未被占用）
+  for update_dir in \
+    "$caches_dir/com.google.antigravity" \
+    "$caches_dir/com.google.antigravity-ide"
+  do
+    [ -d "$update_dir" ] || continue
+    while IFS= read -r -d '' item; do
+      if ! is_path_in_use "$item"; then
+        rm -rf "$item"
+      fi
+    done < <(/usr/bin/find "$update_dir" -maxdepth 2 -type f -mtime +3 \( -name 'update.zip' -o -name '*.zip' -o -name '*.dmg' -o -name '*.pkg' \) -print0 2>/dev/null)
+  done
+
+  # 2. Electron ShipIt 自动更新缓存（Claude / Codex 等）
+  for update_dir in "$caches_dir"/*.ShipIt; do
+    [ -d "$update_dir" ] || continue
+    while IFS= read -r -d '' item; do
+      if ! is_path_in_use "$item"; then
+        rm -rf "$item"
+      fi
+    done < <(/usr/bin/find "$update_dir" -mindepth 1 -maxdepth 2 -mtime +3 \( -name '*.zip' -o -name '*.dmg' -o -name '*.pkg' -o -name 'update.*' \) -print0 2>/dev/null)
+  done
+
+  # 3. Sparkle 自动更新缓存（ChatGPT 等）
+  for update_dir in "$caches_dir"/*/org.sparkle-project.Sparkle/PersistentDownloads; do
+    [ -d "$update_dir" ] || continue
+    while IFS= read -r -d '' item; do
+      if ! is_path_in_use "$item"; then
+        rm -rf "$item"
+      fi
+    done < <(/usr/bin/find "$update_dir" -mindepth 1 -maxdepth 1 -mtime +3 -print0 2>/dev/null)
+  done
+}
+
+# 10. 长效清扫超过 24 小时的中断下载与包解压残骸、超过 3 天的桌面软件更新残留包，以及无外置盘时终极断链清扫
 clean_stale_local_temp
+clean_stale_app_update_installers
 cleanup_any_dangling_external_links
 
 # 11. 规则包与 GitHub 自动同步
