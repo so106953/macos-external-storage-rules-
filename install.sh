@@ -35,6 +35,7 @@ echo ">>> [1/5] 检查外置硬盘根目录: $VOL"
 if /sbin/mount | /usr/bin/grep -Fq " on $VOL (" && [ -w "$VOL" ]; then
   mkdir -p \
     "$VOL/下载" \
+    "$VOL/隔空投送" \
     "$VOL/图片" \
     "$VOL/截图" \
     "$VOL/日志" \

@@ -441,31 +441,49 @@ sync_screencapture_location() {
   fi
 }
 
+is_airdrop_item() {
+  local target="$1"
+  local qval=""
+  qval="$(/usr/bin/xattr -p com.apple.quarantine "$target" 2>/dev/null || true)"
+  case "$qval" in
+    *sharingd*|*AirDrop*)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
 sweep_downloads_to_external() {
   local dl_dir="$HOME_ROOT/Downloads"
   local ext_dl_dir="$VOL/下载"
+  local ext_airdrop_dir="$VOL/隔空投送"
 
   is_volume_mounted || return 0
   [ -d "$dl_dir" ] || return 0
   ls "$dl_dir" >/dev/null 2>&1 || return 0
 
-  mkdir -p "$ext_dl_dir"
-  local item base dest
+  mkdir -p "$ext_dl_dir" "$ext_airdrop_dir"
+  local item base dest target_root
   for item in "$dl_dir"/*; do
     [ -e "$item" ] || continue
     [ -L "$item" ] && continue
     base="$(basename "$item")"
     case "$base" in
-      .*|*.download|*.crdownload|*.part|*.partial|*.tmp)
+      .*|*.download|*.crdownload|*.part|*.partial|*.tmp|*.sb-*|*.airdrop)
         continue
         ;;
     esac
     if is_path_in_use "$item"; then
       continue
     fi
-    dest="$ext_dl_dir/$base"
+    if is_airdrop_item "$item"; then
+      target_root="$ext_airdrop_dir"
+    else
+      target_root="$ext_dl_dir"
+    fi
+    dest="$target_root/$base"
     if [ -e "$dest" ]; then
-      dest="$ext_dl_dir/${base}_$(date +%Y%m%d_%H%M%S)"
+      dest="$target_root/${base}_$(date +%Y%m%d_%H%M%S)"
     fi
     if /usr/bin/rsync -a "$item" "$dest"; then
       rm -rf "$item"
@@ -677,7 +695,13 @@ sync_finder_shortcut_safe() {
 
   if is_volume_mounted; then
     if [ -d "$target_path" ]; then
-      if [ -L "$link_path" ] || { [ ! -e "$link_path" ] && [ ! -L "$link_path" ]; }; then
+      if [ -L "$link_path" ]; then
+        local cur_link_target
+        cur_link_target="$(readlink "$link_path" 2>/dev/null || true)"
+        if [ "$cur_link_target" != "$target_path" ]; then
+          ln -sfn "$target_path" "$link_path" 2>/dev/null || true
+        fi
+      elif [ ! -e "$link_path" ]; then
         ln -sfn "$target_path" "$link_path" 2>/dev/null || true
       fi
     fi
@@ -691,6 +715,7 @@ sync_finder_shortcut_safe() {
 sync_finder_shortcuts_if_permitted() {
   sync_finder_shortcut_safe "$HOME_ROOT/Documents" "$HOME_ROOT/Documents/Codex" "$VOL/codex-projects"
   sync_finder_shortcut_safe "$HOME_ROOT/Downloads" "$HOME_ROOT/Downloads/外置盘下载" "$VOL/下载"
+  sync_finder_shortcut_safe "$HOME_ROOT/Downloads" "$HOME_ROOT/Downloads/外置盘隔空投送" "$VOL/隔空投送"
 }
 
 route_game_dir_preseed() {
