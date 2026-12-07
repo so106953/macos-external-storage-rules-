@@ -933,7 +933,7 @@ PY
 sync_game_platforms_and_runtime() {
   # 1. 五大主流平台运行数据预置直连外置盘（首次安装或更新直接写外置，不经过内置盘）
   route_game_dir_preseed "$HOME_ROOT/Library/Application Support/Steam" "$VOL/游戏/运行数据/Steam"
-  route_game_dir_preseed "$HOME_ROOT/Library/Application Support/Epic" "$VOL/游戏/运行数据/Epic"
+  route_game_dir_on_demand "$HOME_ROOT/Library/Application Support/Epic" "$VOL/游戏/运行数据/Epic"
   route_game_dir_preseed "$HOME_ROOT/Library/Application Support/Battle.net" "$VOL/游戏/运行数据/Battle.net"
   route_game_dir_preseed "$HOME_ROOT/Library/Application Support/Blizzard" "$VOL/游戏/运行数据/Blizzard"
   route_game_dir_preseed "$HOME_ROOT/Library/Application Support/CrossOver" "$VOL/游戏/运行数据/CrossOver"
