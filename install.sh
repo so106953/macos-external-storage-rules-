@@ -77,7 +77,8 @@ mkdir -p "$SUPPORT_DIR" "$LOG_DIR"
 cp -p "$SCRIPT_DIR/macos-router/storage-sync-router.sh" "$SUPPORT_DIR/storage-sync-router.sh"
 cp -p "$SCRIPT_DIR/macos-router/launch-when-ready.sh" "$SUPPORT_DIR/launch-when-ready.sh"
 cp -p "$SCRIPT_DIR/macos-router/ai-proxy-launcher.sh" "$SUPPORT_DIR/ai-proxy-launcher.sh"
-chmod +x "$SUPPORT_DIR/storage-sync-router.sh" "$SUPPORT_DIR/launch-when-ready.sh" "$SUPPORT_DIR/ai-proxy-launcher.sh"
+cp -p "$SCRIPT_DIR/macos-router/auto-uninstall-cleaner.py" "$SUPPORT_DIR/auto-uninstall-cleaner.py"
+chmod +x "$SUPPORT_DIR/storage-sync-router.sh" "$SUPPORT_DIR/launch-when-ready.sh" "$SUPPORT_DIR/ai-proxy-launcher.sh" "$SUPPORT_DIR/auto-uninstall-cleaner.py"
 
 echo ">>> [4/5] 检查或构建 ExternalStorageRouter.app..."
 if [ ! -d "$APP_DIR" ] || [ "$REBUILD_APP" -eq 1 ]; then

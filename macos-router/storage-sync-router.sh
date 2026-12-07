@@ -1111,9 +1111,12 @@ clean_stale_app_update_installers() {
   done
 }
 
-# 10. 长效清扫超过 24 小时的中断下载与包解压残骸、超过 3 天的桌面软件更新残留包，以及无外置盘时终极断链清扫
+# 10. 长效清扫超过 24 小时的中断下载与包解压残骸、超过 3 天的桌面软件更新残留包、已卸载应用残留自动清理，以及无外置盘时终极断链清扫
 clean_stale_local_temp
 clean_stale_app_update_installers
+if [ -f "$STATE_DIR/auto-uninstall-cleaner.py" ]; then
+  /usr/bin/python3 "$STATE_DIR/auto-uninstall-cleaner.py" >/dev/null 2>&1 || true
+fi
 cleanup_any_dangling_external_links
 
 # 11. 规则包与 GitHub 自动同步
