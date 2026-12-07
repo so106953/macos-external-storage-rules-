@@ -491,6 +491,49 @@ sweep_downloads_to_external() {
   done
 }
 
+sweep_desktop_to_external() {
+  local desk_dir="$HOME_ROOT/Desktop"
+  local ext_desk_dir="$VOL/桌面"
+
+  is_volume_mounted || return 0
+  [ -d "$desk_dir" ] || return 0
+  ls "$desk_dir" >/dev/null 2>&1 || return 0
+
+  mkdir -p "$ext_desk_dir"
+  local item base dest now_ts newest_mtime
+  now_ts="$(/bin/date +%s)"
+  for item in "$desk_dir"/*; do
+    [ -e "$item" ] || continue
+    [ -L "$item" ] && continue
+    base="$(basename "$item")"
+    case "$base" in
+      .*|*.download|*.crdownload|*.part|*.partial|*.tmp|*.sb-*|*.airdrop)
+        continue
+        ;;
+    esac
+    if is_path_in_use "$item"; then
+      continue
+    fi
+    if [ "${ROUTER_DISABLE_RECENT_CHECK:-0}" != "1" ]; then
+      if [ -d "$item" ]; then
+        newest_mtime="$(/usr/bin/find "$item" -exec /usr/bin/stat -f %m {} + 2>/dev/null | /usr/bin/sort -nr | /usr/bin/head -n 1)"
+      else
+        newest_mtime="$(/usr/bin/stat -f %m "$item" 2>/dev/null || echo 0)"
+      fi
+      if [[ "$newest_mtime" =~ ^[0-9]+$ ]] && [ $((now_ts - newest_mtime)) -lt 30 ]; then
+        continue
+      fi
+    fi
+    dest="$ext_desk_dir/$base"
+    if [ -e "$dest" ]; then
+      dest="$ext_desk_dir/${base}_$(date +%Y%m%d_%H%M%S)"
+    fi
+    if /usr/bin/rsync -a "$item" "$dest"; then
+      rm -rf "$item"
+    fi
+  done
+}
+
 # 1. Antigravity 桌面版
 sync_agy_conversations_dir "$HOME_ROOT/.gemini/antigravity/conversations" "$VOL/AI/Gemini/Data/conversations"
 sync_agy_brain_dir "$HOME_ROOT/.gemini/antigravity/brain" "$HOME_ROOT/.gemini/antigravity/conversations" "$VOL/AI/Gemini/Data/brain"
@@ -1067,6 +1110,7 @@ sync_screencapture_location
 sync_chrome_download_location
 sync_claude_cowork_path
 sweep_downloads_to_external
+sweep_desktop_to_external
 sweep_local_game_apps
 sync_game_platforms_and_runtime
 sync_finder_shortcuts_if_permitted

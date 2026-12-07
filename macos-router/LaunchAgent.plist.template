@@ -24,6 +24,7 @@
 	<key>WatchPaths</key>
 	<array>
 		<string>__HOME__/Downloads</string>
+		<string>__HOME__/Desktop</string>
 		<string>/Applications</string>
 	</array>
 	<key>StartInterval</key>
