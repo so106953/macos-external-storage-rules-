@@ -56,6 +56,10 @@
 - 你点一下连接小火箭后，后台等待 2 秒让代理路由就绪，即自动依次错峰启动本机已安装的桌面 AI 软件（`Antigravity`、`Claude`、`ChatGPT`、`Gemini`、`Antigravity IDE`、`Grok`）。
 - 每次开机仅触发一次：中途手动关闭某个 AI 软件或重连小火箭时不会再次自动弹出。
 
+### 6. 卸载软件自动彻底清理残留
+- 后台内置 `auto-uninstall-cleaner.py` 并监听 `/Applications` 目录变动：已为本机与外置盘全部已装应用建立精确指纹台账（Bundle ID）。
+- 以后只需把想卸载的软件**直接拖进废纸篓**，经过 60 秒防更新误判缓冲确认后，后台会自动清空它在内置盘（`Application Support`、`Caches`、`Preferences`、`Saved Application State`、`HTTPStorages`、`WebKit`、`Logs`、`Containers` 沙盒容器及 `LaunchAgents` 后台自启项）和外置盘游戏运行数据中的全部残留；清理记录保存在 `~/Library/Logs/auto-uninstall-cleanup.log`。
+
 ---
 
 ## 三、首次完成 GitHub 云端备份与后续自动同步
