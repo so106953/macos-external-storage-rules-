@@ -537,13 +537,15 @@ sweep_desktop_to_external() {
 # 1. Antigravity 桌面版
 sync_agy_conversations_dir "$HOME_ROOT/.gemini/antigravity/conversations" "$VOL/AI/Gemini/Data/conversations"
 sync_agy_brain_dir "$HOME_ROOT/.gemini/antigravity/brain" "$HOME_ROOT/.gemini/antigravity/conversations" "$VOL/AI/Gemini/Data/brain"
-route_cache_dir "$HOME_ROOT/.gemini/antigravity/cache" "$VOL/AI/Gemini/Data/cache"
+# 插件市场安装需要从 cache/marketplaces 同盘 rename 到 ~/.gemini/config/plugins，保留内置盘避免 cross-device link（仅约 11MB）
+# route_cache_dir "$HOME_ROOT/.gemini/antigravity/cache" "$VOL/AI/Gemini/Data/cache"
 
 # 2. Antigravity IDE 版（存在时同步与外置）
 if [ -d "$HOME_ROOT/.gemini/antigravity-ide" ]; then
   sync_agy_conversations_dir "$HOME_ROOT/.gemini/antigravity-ide/conversations" "$VOL/AI/Gemini/Data-IDE/conversations"
   sync_agy_brain_dir "$HOME_ROOT/.gemini/antigravity-ide/brain" "$HOME_ROOT/.gemini/antigravity-ide/conversations" "$VOL/AI/Gemini/Data-IDE/brain"
-  route_cache_dir "$HOME_ROOT/.gemini/antigravity-ide/cache" "$VOL/AI/Gemini/Data-IDE/cache"
+  # 同样保留内置盘，避免插件安装跨盘 rename 报错
+  # route_cache_dir "$HOME_ROOT/.gemini/antigravity-ide/cache" "$VOL/AI/Gemini/Data-IDE/cache"
   route_optional_cache "$HOME_ROOT/.gemini/antigravity-ide" "$HOME_ROOT/.gemini/antigravity-ide/log" "$VOL/日志/Antigravity-IDE"
 fi
 
