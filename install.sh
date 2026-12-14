@@ -77,9 +77,9 @@ echo ">>> [3/5] 部署统一外置路由脚本..."
 mkdir -p "$SUPPORT_DIR" "$LOG_DIR"
 cp -p "$SCRIPT_DIR/macos-router/storage-sync-router.sh" "$SUPPORT_DIR/storage-sync-router.sh"
 cp -p "$SCRIPT_DIR/macos-router/launch-when-ready.sh" "$SUPPORT_DIR/launch-when-ready.sh"
-cp -p "$SCRIPT_DIR/macos-router/ai-proxy-launcher.sh" "$SUPPORT_DIR/ai-proxy-launcher.sh"
 cp -p "$SCRIPT_DIR/macos-router/auto-uninstall-cleaner.py" "$SUPPORT_DIR/auto-uninstall-cleaner.py"
-chmod +x "$SUPPORT_DIR/storage-sync-router.sh" "$SUPPORT_DIR/launch-when-ready.sh" "$SUPPORT_DIR/ai-proxy-launcher.sh" "$SUPPORT_DIR/auto-uninstall-cleaner.py"
+chmod +x "$SUPPORT_DIR/storage-sync-router.sh" "$SUPPORT_DIR/launch-when-ready.sh" "$SUPPORT_DIR/auto-uninstall-cleaner.py"
+rm -f "$SUPPORT_DIR/ai-proxy-launcher.sh" "$SUPPORT_DIR/.ai_proxy_launcher_boot_id"
 
 echo ">>> [4/5] 检查或构建 ExternalStorageRouter.app..."
 if [ ! -d "$APP_DIR" ] || [ "$REBUILD_APP" -eq 1 ]; then
@@ -100,15 +100,17 @@ fi
 echo ">>> [5/5] 注册并启动 LaunchAgent 守护服务..."
 mkdir -p "$LAUNCH_AGENT_DIR"
 /usr/bin/sed "s|__HOME__|$CURRENT_HOME|g" "$SCRIPT_DIR/macos-router/LaunchAgent.plist.template" > "$LAUNCH_AGENT_PLIST"
-/usr/bin/sed "s|__HOME__|$CURRENT_HOME|g" "$SCRIPT_DIR/macos-router/com.chuck.ai-proxy-launcher.plist.template" > "$AI_PROXY_LAUNCHER_PLIST"
 
 UID_NUM="$(/usr/bin/id -u)"
 /bin/launchctl bootout "gui/$UID_NUM" "$LAUNCH_AGENT_PLIST" >/dev/null 2>&1 || true
 /bin/launchctl bootstrap "gui/$UID_NUM" "$LAUNCH_AGENT_PLIST"
 /bin/launchctl kickstart -k "gui/$UID_NUM/com.chuck.external-storage-router"
 
-/bin/launchctl bootout "gui/$UID_NUM" "$AI_PROXY_LAUNCHER_PLIST" >/dev/null 2>&1 || true
-/bin/launchctl bootstrap "gui/$UID_NUM" "$AI_PROXY_LAUNCHER_PLIST"
+# 若存在旧版代理联动自启服务则自动卸载停用（桌面 AI 软件均保持手动按需打开）
+if [ -f "$AI_PROXY_LAUNCHER_PLIST" ]; then
+  /bin/launchctl bootout "gui/$UID_NUM" "$AI_PROXY_LAUNCHER_PLIST" >/dev/null 2>&1 || true
+  rm -f "$AI_PROXY_LAUNCHER_PLIST"
+fi
 
 cat <<'EOF'
 
