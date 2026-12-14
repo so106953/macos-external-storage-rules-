@@ -546,7 +546,6 @@ if [ -d "$HOME_ROOT/.gemini/antigravity-ide" ]; then
   sync_agy_brain_dir "$HOME_ROOT/.gemini/antigravity-ide/brain" "$HOME_ROOT/.gemini/antigravity-ide/conversations" "$VOL/AI/Gemini/Data-IDE/brain"
   # 同样保留内置盘，避免插件安装跨盘 rename 报错
   # route_cache_dir "$HOME_ROOT/.gemini/antigravity-ide/cache" "$VOL/AI/Gemini/Data-IDE/cache"
-  route_optional_cache "$HOME_ROOT/.gemini/antigravity-ide" "$HOME_ROOT/.gemini/antigravity-ide/log" "$VOL/日志/Antigravity-IDE"
 fi
 
 # 3. Codex 会话、生图与缓存
@@ -635,7 +634,7 @@ route_if_present "$HOME_ROOT/.cache/uv" "$VOL/缓存/uv"
 route_if_present "$HOME_ROOT/Library/Caches/Homebrew" "$VOL/缓存/Homebrew"
 route_if_present "$HOME_ROOT/Library/Caches/go-build" "$VOL/缓存/go-build"
 
-# 8. 应用日志安全归档（Electron 应用启动强依赖 ~/Library/Logs/<App> 为内置盘真实目录，禁止软链接穿透）
+# 8. 运行日志全外置（保留内置真实空目录壳以防开机未挂盘时 Electron 报 Failed to get 'logs' path，内部日志文件立即搬往外置盘）
 sync_local_logs_safe() {
   local local_dir="$1"
   local ext_dir="$2"
@@ -648,12 +647,39 @@ sync_local_logs_safe() {
   if is_volume_mounted; then
     mkdir -p "$ext_dir"
     /usr/bin/rsync -a "$local_dir/" "$ext_dir/" 2>/dev/null || true
-    /usr/bin/find "$local_dir" -type f -mtime +7 -exec rm -f {} + 2>/dev/null || true
+    local log_f
+    while IFS= read -r -d '' log_f; do
+      if ! is_path_in_use "$log_f"; then
+        rm -f "$log_f"
+      fi
+    done < <(/usr/bin/find "$local_dir" -type f -print0 2>/dev/null)
+    /usr/bin/find "$local_dir" -mindepth 1 -type d -empty -delete 2>/dev/null || true
   fi
 }
+
+offload_daemon_log_file() {
+  local local_log="$1"
+  local ext_log="$2"
+  is_volume_mounted || return 0
+  [ -f "$local_log" ] && [ ! -L "$local_log" ] && [ -s "$local_log" ] || return 0
+  mkdir -p "$(dirname "$ext_log")"
+  if cat "$local_log" >> "$ext_log" 2>/dev/null; then
+    : > "$local_log" 2>/dev/null || true
+  fi
+}
+
 sync_local_logs_safe "$HOME_ROOT/Library/Logs/com.openai.codex" "$VOL/日志/com.openai.codex"
 sync_local_logs_safe "$HOME_ROOT/Library/Logs/Antigravity" "$VOL/日志/Antigravity"
 sync_local_logs_safe "$HOME_ROOT/Library/Logs/Claude" "$VOL/日志/Claude"
+[ -d "$HOME_ROOT/Library/Logs/Antigravity IDE" ] && sync_local_logs_safe "$HOME_ROOT/Library/Logs/Antigravity IDE" "$VOL/日志/Antigravity-IDE-App"
+[ -d "$HOME_ROOT/.gemini/antigravity" ] && sync_local_logs_safe "$HOME_ROOT/.gemini/antigravity/log" "$VOL/日志/Antigravity-CLI"
+[ -d "$HOME_ROOT/.gemini/antigravity-ide" ] && sync_local_logs_safe "$HOME_ROOT/.gemini/antigravity-ide/log" "$VOL/日志/Antigravity-IDE"
+
+offload_daemon_log_file "$HOME_ROOT/Library/Logs/external-storage-router.err.log" "$VOL/日志/守护服务/external-storage-router.err.log"
+offload_daemon_log_file "$HOME_ROOT/Library/Logs/ai-proxy-launcher.out.log" "$VOL/日志/守护服务/ai-proxy-launcher.out.log"
+offload_daemon_log_file "$HOME_ROOT/Library/Logs/ai-proxy-launcher.err.log" "$VOL/日志/守护服务/ai-proxy-launcher.err.log"
+offload_daemon_log_file "$HOME_ROOT/Library/Logs/auto-uninstall-cleanup.log" "$VOL/日志/守护服务/auto-uninstall-cleanup.log"
+offload_daemon_log_file "$HOME_ROOT/Library/Logs/crd-watchdog.log" "$VOL/日志/守护服务/crd-watchdog.log"
 
 clean_stale_local_temp() {
   local scan_dir=""

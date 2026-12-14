@@ -66,9 +66,10 @@ PROTECTED_APP_NAMES = {
 
 def log(msg: str) -> None:
     try:
-        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        target = (VOL / "日志/守护服务/auto-uninstall-cleanup.log") if is_volume_mounted() else LOG_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
         ts = time.strftime("%Y-%m-%d %H:%M:%S")
-        with LOG_FILE.open("a", encoding="utf-8") as f:
+        with target.open("a", encoding="utf-8") as f:
             f.write(f"[{ts}] {msg}\n")
     except Exception:
         pass
