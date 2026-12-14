@@ -23,6 +23,7 @@
 	<true/>
 	<key>WatchPaths</key>
 	<array>
+		<string>/Volumes</string>
 		<string>__HOME__/Downloads</string>
 		<string>__HOME__/Desktop</string>
 		<string>/Applications</string>

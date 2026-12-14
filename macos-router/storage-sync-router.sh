@@ -566,6 +566,7 @@ route_electron_app_caches "$HOME_ROOT/Library/Application Support/Antigravity ID
 route_electron_app_caches "$HOME_ROOT/Library/Application Support/Codex" "$VOL/codex-data/app-cache"
 route_electron_app_caches "$HOME_ROOT/Library/Application Support/Claude" "$VOL/cloude/缓存"
 route_electron_app_caches "$HOME_ROOT/Library/Application Support/微信开发者工具" "$VOL/缓存/微信开发者工具/app-cache"
+route_electron_app_caches "$HOME_ROOT/Library/Application Support/com.meta.endo" "$VOL/缓存/Muse-app-cache"
 
 # 6. 其余已装软件专属缓存、快照与日志
 # Gemini.app 核心 CoreData 状态库必须留在内置盘防热拔盘 SIGBUS，有盘时做单向安全热备
@@ -627,6 +628,7 @@ route_optional_cache "$HOME_ROOT/Library/Caches/Google" "$HOME_ROOT/Library/Cach
 
 route_if_present "$HOME_ROOT/Library/Caches/Yarn" "$VOL/缓存/yarn"
 route_if_present "$HOME_ROOT/Library/pnpm/store" "$VOL/缓存/pnpm-store"
+route_if_present "$HOME_ROOT/Library/Caches/pnpm" "$VOL/缓存/pnpm-cache"
 route_if_present "$HOME_ROOT/Library/Caches/ms-playwright" "$VOL/缓存/ms-playwright"
 route_if_present "$HOME_ROOT/.cache/puppeteer" "$VOL/缓存/puppeteer"
 route_if_present "$HOME_ROOT/.cache/huggingface" "$VOL/缓存/huggingface"
@@ -674,6 +676,24 @@ sync_local_logs_safe "$HOME_ROOT/Library/Logs/Claude" "$VOL/日志/Claude"
 [ -d "$HOME_ROOT/Library/Logs/Antigravity IDE" ] && sync_local_logs_safe "$HOME_ROOT/Library/Logs/Antigravity IDE" "$VOL/日志/Antigravity-IDE-App"
 [ -d "$HOME_ROOT/.gemini/antigravity" ] && sync_local_logs_safe "$HOME_ROOT/.gemini/antigravity/log" "$VOL/日志/Antigravity-CLI"
 [ -d "$HOME_ROOT/.gemini/antigravity-ide" ] && sync_local_logs_safe "$HOME_ROOT/.gemini/antigravity-ide/log" "$VOL/日志/Antigravity-IDE"
+
+# 自动接管其余及未来新安装的第三方桌面软件日志目录（保留内置空壳防启动报错，文件自动迁往外置）
+sweep_all_third_party_logs() {
+  local logs_root="$HOME_ROOT/Library/Logs"
+  [ -d "$logs_root" ] || return 0
+  local entry bn
+  for entry in "$logs_root"/*; do
+    [ -d "$entry" ] && [ ! -L "$entry" ] || continue
+    bn="$(basename "$entry")"
+    case "$bn" in
+      .|..|com.apple.*|AppAnalytics|DiagnosticReports|CrashReporter|Baseband|Assistant|SiriTTSService|PrivacyPreservingMeasurement|Photos*|com.openai.codex|Antigravity|"Antigravity IDE"|Claude|"Unreal Engine"|Unity)
+        continue
+        ;;
+    esac
+    sync_local_logs_safe "$entry" "$VOL/日志/$bn"
+  done
+}
+sweep_all_third_party_logs
 
 offload_daemon_log_file "$HOME_ROOT/Library/Logs/external-storage-router.err.log" "$VOL/日志/守护服务/external-storage-router.err.log"
 offload_daemon_log_file "$HOME_ROOT/Library/Logs/ai-proxy-launcher.out.log" "$VOL/日志/守护服务/ai-proxy-launcher.out.log"
@@ -1109,11 +1129,8 @@ cleanup_any_dangling_external_links() {
     "$HOME_ROOT/.cache" \
     "$HOME_ROOT/Library/Caches" \
     "$HOME_ROOT/Library/Logs" \
-    "$HOME_ROOT/Library/Application Support/antigravity" \
-    "$HOME_ROOT/Library/Application Support/Antigravity IDE" \
-    "$HOME_ROOT/Library/Application Support/Codex" \
-    "$HOME_ROOT/Library/Application Support/Claude" \
-    "$HOME_ROOT/Library/Application Support/微信开发者工具"
+    "$HOME_ROOT/Library/pnpm" \
+    "$HOME_ROOT/Library/Application Support"
   do
     [ -d "$scan_root" ] || continue
     while IFS= read -r -d '' lnk; do
@@ -1181,6 +1198,19 @@ clean_stale_app_update_installers() {
       fi
     done < <(/usr/bin/find "$update_dir" -mindepth 1 -maxdepth 1 -mtime +3 -print0 2>/dev/null)
   done
+
+  # 4. Chrome GoogleUpdater 残留大安装包缓存（crx_cache 中超过 3 天的更新包，保留 metadata.json）
+  local gup_dir="$HOME_ROOT/Library/Application Support/Google/GoogleUpdater"
+  if [ -d "$gup_dir/crx_cache" ]; then
+    while IFS= read -r -d '' item; do
+      if ! is_path_in_use "$item"; then
+        rm -rf "$item"
+      fi
+    done < <(/usr/bin/find "$gup_dir/crx_cache" -mindepth 1 -maxdepth 1 -not -name 'metadata.json' -mtime +3 -print0 2>/dev/null)
+  fi
+  if [ -d "$gup_dir" ]; then
+    /usr/bin/find "$gup_dir" -maxdepth 1 -type f -name '*.old' -mtime +3 -delete 2>/dev/null || true
+  fi
 }
 
 # 10. 长效清扫超过 24 小时的中断下载与包解压残骸、超过 3 天的桌面软件更新残留包、已卸载应用残留自动清理，以及无外置盘时终极断链清扫
