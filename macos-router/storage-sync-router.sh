@@ -541,7 +541,7 @@ sweep_desktop_to_external() {
   done
 }
 
-# 离线项目回迁、同名保留、冷缓存与已安装版本归档
+# 离线项目回迁、同名合并、冷缓存与已安装版本归档
 route_mode=off
 is_volume_mounted && route_mode=on
 if [ -z "${ROUTER_TEST_HOME:-}" ]; then
@@ -576,23 +576,47 @@ def archive(p,d,age):
     before={x:stamp(x) for x in items}
     if d.resolve()!=d.absolute():return
     d.parent.mkdir(parents=True,exist_ok=True)
-    if os.path.lexists(d):d=d.with_name(d.name+'-离线-'+time.strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:6])
-    t=d.with_name('.router-'+uuid.uuid4().hex)
     if not ready() or d.parent.stat().st_dev!=dev:return
-    sp.run(['/usr/bin/ditto',str(p),str(t)],check=True)
+    # 先检查目标树，拒绝跨卷、类型冲突和链接穿透。
+    exists=os.path.lexists
+    if exists(d) and occupied(d):return
+    def kind(x):return stat.S_IFMT(x.lstat().st_mode)
+    pairs=[(x,d/x.relative_to(p) if x!=p else d) for x in items]
+    targets={}
+    for x,y in pairs:
+        if exists(y):
+            if kind(x)!=kind(y) or y.lstat().st_dev!=dev:return
+            if not y.is_dir() or y.is_symlink():targets[y]=stamp(y)
     size=0
-    for x in items:
-        y=t/x.relative_to(p) if x!=p else t
-        if x.is_symlink():
-            if os.readlink(x)!=os.readlink(y):return
-        elif x.is_file():
-            with y.open('rb') as f:os.fsync(f.fileno())
-            if not filecmp.cmp(x,y,shallow=False):return
-            size+=x.stat().st_size
-        elif not y.is_dir():return
-    if not ready() or os.path.lexists(d):return
-    t.rename(d)
+    written={}
+    for x,y in pairs:
+        if not ready() or stamp(x)!=before[x] or y.parent.stat().st_dev!=dev:return
+        if not x.is_symlink() and x.is_dir():
+            if y.is_symlink():return
+            y.mkdir(exist_ok=True,mode=stat.S_IMODE(x.stat().st_mode))
+            continue
+        if not x.is_symlink():size+=x.stat().st_size
+        def unchanged():
+            return (stamp(y) if exists(y) else None)==targets.get(y)
+        if not unchanged():return
+        if exists(y) and (os.readlink(x)==os.readlink(y) if x.is_symlink() else filecmp.cmp(x,y,shallow=False) and stat.S_IMODE(x.stat().st_mode)==stat.S_IMODE(y.stat().st_mode)):
+            written[y]=stamp(y)
+            continue
+        t=y.with_name('.router-'+uuid.uuid4().hex)
+        try:
+            if x.is_symlink():t.symlink_to(os.readlink(x))
+            else:
+                sp.run(['/usr/bin/ditto',str(x),str(t)],check=True)
+                with t.open('rb') as f:os.fsync(f.fileno())
+                if not filecmp.cmp(x,t,shallow=False):return
+            if not ready() or not unchanged() or stamp(x)!=before[x]:return
+            if exists(y) and not y.is_symlink() and occupied(y):return
+            t.replace(y)
+            written[y]=stamp(y)
+        finally:
+            if ready() and exists(t):t.unlink()
     if occupied(p) or before!={x:stamp(x) for x in tree(p)} or not ready() or not d.exists():return
+    if any(stamp(y)!=value for y,value in written.items()):return
     # 仅移除校验通过的原件，忽略同步中新增的文件
     for x in reversed(items):
         if not ready():return
