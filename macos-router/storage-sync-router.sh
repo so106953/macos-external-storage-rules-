@@ -1317,6 +1317,11 @@ if [ -f "$STATE_DIR/auto-uninstall-cleaner.py" ]; then
 fi
 cleanup_any_dangling_external_links
 
+# 可选的知识整理任务。仅使用本机已安装的运行程序。
+kb_runner="$HOME_ROOT/Library/Application Support/KnowledgeBaseSync/bin/universal.py"
+if [ -z "${ROUTER_TEST_HOME:-}" ] && is_volume_mounted && [ -f "$kb_runner" ]; then
+  /usr/bin/python3 -B "$kb_runner" --timer
+fi
 # 11. 规则包与 GitHub 自动同步
 if is_volume_mounted && [ -z "${ROUTER_TEST_HOME:-}" ] && [ -x "$VOL/macOS-外置存储规则包/sync-rules-repo.sh" ]; then
   "$VOL/macOS-外置存储规则包/sync-rules-repo.sh" >/dev/null 2>&1 || true
