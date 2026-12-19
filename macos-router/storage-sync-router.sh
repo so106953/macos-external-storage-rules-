@@ -714,6 +714,11 @@ if [ -d "$HOME_ROOT/Library/Application Support/Claude" ]; then
 fi
 
 # 5. Electron / Chromium 桌面软件通用缓存引擎
+# ONLYOFFICE 退出后再迁移，避免复制正在编辑的恢复文件。
+if ! /usr/bin/pgrep -x ONLYOFFICE >/dev/null 2>&1; then
+  route_if_present "$HOME_ROOT/Library/Application Support/asc.onlyoffice.ONLYOFFICE/data/cache" "$VOL/缓存/ONLYOFFICE/cache"
+  route_if_present "$HOME_ROOT/Library/Application Support/asc.onlyoffice.ONLYOFFICE/recovery" "$VOL/办公文档/.ONLYOFFICE/recovery"
+fi
 route_electron_app_caches "$HOME_ROOT/Library/Application Support/antigravity" "$VOL/AI/Gemini/Data/app-cache"
 route_electron_app_caches "$HOME_ROOT/Library/Application Support/Antigravity IDE" "$VOL/antigravity/缓存/IDE-app-cache"
 route_electron_app_caches "$HOME_ROOT/Library/Application Support/Codex" "$VOL/codex-data/app-cache"
