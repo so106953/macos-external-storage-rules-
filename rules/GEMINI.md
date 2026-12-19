@@ -8,14 +8,13 @@
 - **根目录限制**：所有生成的代码、下载内容、图片素材、导出文件、截图与对话记录，一律保存到外置硬盘 `/Volumes/wenjian`，严禁写入 Mac 本地内置硬盘目录（如 `~/`、`/tmp`、`/private/tmp` 等）。
 - **下载内容**：外部下载文件、依赖包或临时下载统一存放至 `/Volumes/wenjian/下载`。
 - **图片与截图**：自动生成的图片、设计素材统一存放至 `/Volumes/wenjian/图片`、当前项目对应目录或 `/Volumes/wenjian/codex-data/generated_images`；截图保存至 `/Volumes/wenjian/截图`。
-- **代码与项目**：新项目默认建在 `/Volumes/wenjian/` 或 `/Volumes/wenjian/AI/` 下，严禁在内置硬盘创建工程。
+- **代码与项目**：新项目默认建在 `/Volumes/wenjian/AI/Gemini/项目/` 下，严禁在内置硬盘创建工程。
 - **对话历史与智能体脑图**：会话数据（conversations/brain）已由系统软链接持久化至外置硬盘 `/Volumes/wenjian/AI/Gemini/Data/`。
 
 
 ## 2026-11-16 存储边界更新（优先于此前的全量外置说明）
-- 软件本体、启动配置、状态数据库、本地会话缓存、运行依赖、日志和可再生成缓存保留内置盘，软件启动不得依赖外置盘。
+- 软件本体、启动配置、状态数据库、活跃会话与运行依赖保留内置盘，空闲日志和可安全迁移的缓存交由守护服务归档，软件启动不得依赖外置盘。
 - 用户项目中新生成的代码、文件、图片、下载和导出内容继续保存到 /Volumes/wenjian 下的对应项目或分类目录。
-- 外置盘未挂载或不可写时，暂停需要读写该盘的项目操作并说明原因；不得自动把用户产出改存内置盘。
 - 本地运行数据的旧外置副本只是迁移前保留副本，不代表仍在实时写入外置盘。
 
 ## 2026-11-28 动态外置存储、游戏全外置与跨机规则同步
@@ -38,3 +37,8 @@
 - 对于开源 Agent Skills 方法论或工具流程，使用 `python3 ~/.gemini/config/skills/find-skills/scripts/skill_manager.py search "<英文关键词>"` 检索 `skills.sh`，优先挑选官方组织源（`vercel-labs`、`anthropics`、`microsoft`、`google` 等）或安装量 `>= 1,000` 的成熟技能。
 - 确认安全可信后，直接通过 `python3 ~/.gemini/config/skills/find-skills/scripts/skill_manager.py install <owner/repo> <skill_id>` 安装至 `~/.gemini/config/skills/`（全项目可用），并**立即 `read_file` 阅读其 `SKILL.md`** 按规范执行当前任务。
 
+
+## 新建项目与断盘回退（优先于前述存储位置）
+- 有盘时，新建项目默认写入 `/Volumes/wenjian/AI/Gemini/项目/项目名/`，已有项目沿用原路径。
+- 本机已部署支持离线回迁的外置存储服务。外置盘未挂载或不可写时，新建项目及其产出暂存 `~/AI离线项目/Gemini/项目名/`，不要在 /Volumes 下创建占位目录。重连后服务会回迁空闲项目，重名时分别保留。
+- 仅存于外置盘的已有工程应等重连后继续，不创建同名空工程。

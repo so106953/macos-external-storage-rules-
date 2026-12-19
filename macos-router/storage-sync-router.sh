@@ -77,6 +77,13 @@ if [ -z "${ROUTER_FORCE_MOUNT_STATE:-}" ] && [ -z "${ROUTER_TEST_HOME:-}" ] && !
   fi
 fi
 
+# 本机可选绑定卷标识，避免同名磁盘收到个人文件
+if [ -z "${ROUTER_TEST_HOME:-}" ] && is_volume_mounted && [ -s "$STATE_DIR/volume.uuid" ]; then
+  actual_uuid="$(/usr/sbin/diskutil info -plist "$VOL" | /usr/bin/plutil -extract VolumeUUID raw - 2>/dev/null)"
+  if [ "$actual_uuid" != "$(cat "$STATE_DIR/volume.uuid")" ]; then
+    ROUTER_FORCE_MOUNT_STATE=unmounted
+  fi
+fi
 if is_volume_mounted; then
   if ! has_volume_access; then
     LOG_FILE="$HOME_ROOT/Library/Logs/external-storage-router.err.log"
@@ -84,7 +91,7 @@ if is_volume_mounted; then
     if ! tail -n 1 "$LOG_FILE" 2>/dev/null | grep -Fq "尚未获得可移动宗卷访问权限"; then
       echo "$(date '+%F %T') $MSG" >&2
     fi
-    exit 0
+    ROUTER_FORCE_MOUNT_STATE=unmounted
   fi
 fi
 
@@ -219,7 +226,7 @@ sync_codex_sessions() {
     while IFS= read -r -d '' file; do
       rel="${file#$local_dir/}"
       mkdir -p "$(dirname "$ext_dir/$rel")"
-      if is_path_in_use "$file"; then
+      if is_path_in_use "$file" || is_recently_modified "$file"; then
         if cp -p "$file" "$ext_dir/$rel.tmp" && mv -f "$ext_dir/$rel.tmp" "$ext_dir/$rel"; then
           :
         else
@@ -318,7 +325,7 @@ route_cache_dir() {
       fi
     elif [ -d "$local_dir" ]; then
       if /usr/bin/rsync -a "$local_dir/" "$ext_dir/"; then
-        if ! is_path_in_use "$local_dir"; then
+        if ! is_path_in_use "$local_dir" && is_volume_mounted && [ -d "$ext_dir" ]; then
           rm -rf "$local_dir"
           ln -sfn "$ext_dir" "$local_dir"
         fi
@@ -369,7 +376,7 @@ route_electron_app_caches() {
   route_cache_dir "$app_dir/Code Cache" "$ext_base/CodeCache"
 
   local sub_name
-  for sub_name in CachedData CachedExtensionVSIXs component_crx_cache GPUCache GraphiteDawnCache; do
+  for sub_name in DawnGraphiteCache DawnWebGPUCache ShaderCache GrShaderCache CachedData CachedExtensionVSIXs component_crx_cache GPUCache GraphiteDawnCache; do
     route_if_present "$app_dir/$sub_name" "$ext_base/$sub_name"
   done
 
@@ -534,6 +541,128 @@ sweep_desktop_to_external() {
   done
 }
 
+# 离线项目回迁、同名保留、冷缓存与已安装版本归档
+route_mode=off
+is_volume_mounted && route_mode=on
+if [ -z "${ROUTER_TEST_HOME:-}" ]; then
+/usr/bin/python3 -B - "$HOME_ROOT" "$VOL" "$route_mode" <<'PY_EXTRA'
+import os,sys,subprocess as sp,plistlib,time,zipfile,json,uuid,stat,shutil,filecmp
+from pathlib import Path as P
+h,v=P(sys.argv[1]),P(sys.argv[2])
+online=sys.argv[3]=='on'
+test=len(sys.argv)>4
+lib=h/'Library'
+sup=lib/'Application Support'
+cache=lib/'Caches'
+now=time.time()
+dev=v.stat().st_dev if online else None
+def ready():
+    return online and v.is_dir() and v.stat().st_dev==dev and (test or os.path.ismount(v))
+def occupied(p):
+    a=sp.run(['/usr/sbin/lsof','-nP','-t']+(['+D'] if p.is_dir() else ['--'])+[str(p)],capture_output=True)
+    return a.returncode!=1 or bool(a.stdout or a.stderr)
+def tree(p):
+    yield p
+    if not p.is_symlink() and p.is_dir():
+        for c in p.iterdir(): yield from tree(c)
+def stamp(p):
+    s=p.lstat()
+    return (s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+def archive(p,d,age):
+    if not ready() or p.is_symlink() or not p.exists() or p.resolve()!=p.absolute():return
+    items=list(tree(p))
+    if any(x.lstat().st_mtime>now-age or not (x.is_symlink() or x.is_file() or x.is_dir()) for x in items):return
+    if occupied(p):return
+    before={x:stamp(x) for x in items}
+    if d.resolve()!=d.absolute():return
+    d.parent.mkdir(parents=True,exist_ok=True)
+    if os.path.lexists(d):d=d.with_name(d.name+'-离线-'+time.strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:6])
+    t=d.with_name('.router-'+uuid.uuid4().hex)
+    if not ready() or d.parent.stat().st_dev!=dev:return
+    sp.run(['/usr/bin/ditto',str(p),str(t)],check=True)
+    size=0
+    for x in items:
+        y=t/x.relative_to(p) if x!=p else t
+        if x.is_symlink():
+            if os.readlink(x)!=os.readlink(y):return
+        elif x.is_file():
+            with y.open('rb') as f:os.fsync(f.fileno())
+            if not filecmp.cmp(x,y,shallow=False):return
+            size+=x.stat().st_size
+        elif not y.is_dir():return
+    if not ready() or os.path.lexists(d):return
+    t.rename(d)
+    if occupied(p) or before!={x:stamp(x) for x in tree(p)} or not ready() or not d.exists():return
+    # 仅移除校验通过的原件，忽略同步中新增的文件
+    for x in reversed(items):
+        if not ready():return
+        if x.is_symlink() or x.is_file():
+            if stamp(x)==before[x]:x.unlink()
+        else:x.rmdir()
+    with (v/'日志/守护服务/归档记录.tsv').open('a') as f:
+        print(time.strftime('%F %T'),size,d.relative_to(v),sep='\t',file=f)
+def attempt(fn,*args):
+    try:fn(*args)
+    except Exception as e:print('归档待重试',type(e).__name__,str(e)[:180],file=sys.stderr)
+def project(p,d,link):
+    if p.is_symlink():
+        if os.readlink(p)!=str(d) or online:return
+        p.unlink()
+    if not online:
+        if link:p.mkdir(parents=True,exist_ok=True)
+        return
+    if not ready() or d.resolve()!=d.absolute():return
+    d.mkdir(parents=True,exist_ok=True)
+    if p.is_dir() and p.resolve()==p:
+        for x in list(p.iterdir()):attempt(archive,x,d/x.name,900)
+        if any(p.iterdir()):return
+        p.rmdir()
+    if link and not os.path.lexists(p) and ready():p.symlink_to(d)
+if online and not ready() and not test:sys.exit(1)
+if online:(v/'日志/守护服务').mkdir(parents=True,exist_ok=True)
+for name,target in [('Codex','codex-projects'),('Gemini','AI/Gemini/项目'),('Claude','cloude/项目'),('其他','AI/其他项目')]:
+    if name=='Codex':attempt(project,h/'Documents/Codex',v/target,True)
+    attempt(project,h/'AI离线项目'/name,v/target,False)
+attempt(project,sup/'Claude/CoworkFallback',v/'cloude/文件/Cowork',False)
+if not online or test:sys.exit()
+def version(app):
+    return plistlib.loads((P('/Applications')/(app+'.app/Contents/Info.plist')).read_bytes())['CFBundleShortVersionString']
+out=v/'缓存/已安装版本更新包'
+def updates():
+    g=cache/'com.google.GeminiMacOS/Updates'
+    ver=version('Gemini')
+    attempt(archive,g/ver/'update.dmg',out/'Gemini'/ver/'update.dmg',3600)
+def chrome():
+    g=sup/'Google/GoogleUpdater/crx_cache'
+    ver=version('Google Chrome')
+    for f in g.glob('?'*64):
+        if f.is_symlink() or not f.is_file():continue
+        with zipfile.ZipFile(f) as z:
+            info=json.loads(z.read("manifest.json"))
+        if info.get("version")==ver:
+                attempt(archive,f,out/'Chrome'/ver/f.name,3600)
+def agy():
+    a=cache/'com.google.antigravity'
+    ver=version('Antigravity')
+    for f in (a/"update.zip",):
+        if not f.is_file() or f.is_symlink():continue
+        with zipfile.ZipFile(f) as z:
+            info=plistlib.loads(z.read("Antigravity.app/Contents/Info.plist"))
+        if info["CFBundleShortVersionString"]==ver:
+                attempt(archive,f,out/'Antigravity'/ver/f.name,3600)
+for fn,app in [(updates,"Gemini"),(chrome,"Google Chrome"),(agy,"Antigravity")]:
+    if (P("/Applications")/(app+".app")).exists():attempt(fn)
+c=P(sp.check_output(['/usr/bin/getconf','DARWIN_USER_CACHE_DIR'],text=True).strip()).resolve()
+for name in ('clang/ModuleCache','org.blenderfoundation.blender'):
+    for x in (c/name).glob('*'):
+        if x.is_dir():attempt(archive,x,v/'缓存/开发工具冷缓存'/name/x.name,7*86400)
+for folder in cache.glob('*/Logs'):
+    if folder.parent.name.startswith('com.apple.'):continue
+    for f in folder.glob('*.log*'):
+        if f.is_file():attempt(archive,f,v/'日志'/folder.parent.name/f.name,900)
+if ready():(v/'日志/守护服务/归档巡检时间').touch()
+PY_EXTRA
+fi
 # 1. Antigravity 桌面版
 sync_agy_conversations_dir "$HOME_ROOT/.gemini/antigravity/conversations" "$VOL/AI/Gemini/Data/conversations"
 sync_agy_brain_dir "$HOME_ROOT/.gemini/antigravity/brain" "$HOME_ROOT/.gemini/antigravity/conversations" "$VOL/AI/Gemini/Data/brain"
@@ -648,10 +777,10 @@ sync_local_logs_safe() {
   fi
   if is_volume_mounted; then
     mkdir -p "$ext_dir"
-    /usr/bin/rsync -a "$local_dir/" "$ext_dir/" 2>/dev/null || true
+    /usr/bin/rsync -a --backup --backup-dir="$ext_dir/.历史/$(date +%Y%m%d-%H%M%S)-$$" "$local_dir/" "$ext_dir/" 2>/dev/null || return 0
     local log_f
     while IFS= read -r -d '' log_f; do
-      if ! is_path_in_use "$log_f"; then
+      if ! is_path_in_use "$log_f" && is_volume_mounted && /usr/bin/cmp -s "$log_f" "$ext_dir/${log_f#"$local_dir"/}"; then
         rm -f "$log_f"
       fi
     done < <(/usr/bin/find "$local_dir" -type f -print0 2>/dev/null)
@@ -750,11 +879,6 @@ sync_claude_cowork_path() {
   local target_cowork
   if is_volume_mounted; then
     mkdir -p "$ext_cowork"
-    if [ -d "$local_cowork" ]; then
-      if /usr/bin/rsync -a "$local_cowork/" "$ext_cowork/"; then
-        rm -rf "$local_cowork"
-      fi
-    fi
     target_cowork="$ext_cowork"
   else
     mkdir -p "$local_cowork"
@@ -804,7 +928,7 @@ sync_finder_shortcut_safe() {
 }
 
 sync_finder_shortcuts_if_permitted() {
-  sync_finder_shortcut_safe "$HOME_ROOT/Documents" "$HOME_ROOT/Documents/Codex" "$VOL/codex-projects"
+  # 项目入口由归档流程统一管理
   sync_finder_shortcut_safe "$HOME_ROOT/Downloads" "$HOME_ROOT/Downloads/外置盘下载" "$VOL/下载"
   sync_finder_shortcut_safe "$HOME_ROOT/Downloads" "$HOME_ROOT/Downloads/外置盘隔空投送" "$VOL/隔空投送"
 }
@@ -824,7 +948,7 @@ route_game_dir_preseed() {
       fi
     elif [ -d "$local_dir" ]; then
       if /usr/bin/rsync -a "$local_dir/" "$ext_dir/"; then
-        if ! is_path_in_use "$local_dir"; then
+        if ! is_path_in_use "$local_dir" && is_volume_mounted && [ -d "$ext_dir" ]; then
           rm -rf "$local_dir"
           ln -sfn "$ext_dir" "$local_dir"
         fi
@@ -1161,61 +1285,9 @@ sync_game_platforms_and_runtime
 sync_finder_shortcuts_if_permitted
 sync_game_dock_folder
 
-clean_stale_app_update_installers() {
-  local caches_dir="$HOME_ROOT/Library/Caches"
-  [ -d "$caches_dir" ] || return 0
-
-  local item update_dir
-  # 1. Antigravity 桌面版 / IDE 版残留更新包（超过 3 天且未被占用）
-  for update_dir in \
-    "$caches_dir/com.google.antigravity" \
-    "$caches_dir/com.google.antigravity-ide"
-  do
-    [ -d "$update_dir" ] || continue
-    while IFS= read -r -d '' item; do
-      if ! is_path_in_use "$item"; then
-        rm -rf "$item"
-      fi
-    done < <(/usr/bin/find "$update_dir" -maxdepth 2 -type f -mtime +3 \( -name 'update.zip' -o -name '*.zip' -o -name '*.dmg' -o -name '*.pkg' \) -print0 2>/dev/null)
-  done
-
-  # 2. Electron ShipIt 自动更新缓存（Claude / Codex 等）
-  for update_dir in "$caches_dir"/*.ShipIt; do
-    [ -d "$update_dir" ] || continue
-    while IFS= read -r -d '' item; do
-      if ! is_path_in_use "$item"; then
-        rm -rf "$item"
-      fi
-    done < <(/usr/bin/find "$update_dir" -mindepth 1 -maxdepth 2 -mtime +3 \( -name '*.zip' -o -name '*.dmg' -o -name '*.pkg' -o -name 'update.*' \) -print0 2>/dev/null)
-  done
-
-  # 3. Sparkle 自动更新缓存（ChatGPT 等）
-  for update_dir in "$caches_dir"/*/org.sparkle-project.Sparkle/PersistentDownloads; do
-    [ -d "$update_dir" ] || continue
-    while IFS= read -r -d '' item; do
-      if ! is_path_in_use "$item"; then
-        rm -rf "$item"
-      fi
-    done < <(/usr/bin/find "$update_dir" -mindepth 1 -maxdepth 1 -mtime +3 -print0 2>/dev/null)
-  done
-
-  # 4. Chrome GoogleUpdater 残留大安装包缓存（crx_cache 中超过 3 天的更新包，保留 metadata.json）
-  local gup_dir="$HOME_ROOT/Library/Application Support/Google/GoogleUpdater"
-  if [ -d "$gup_dir/crx_cache" ]; then
-    while IFS= read -r -d '' item; do
-      if ! is_path_in_use "$item"; then
-        rm -rf "$item"
-      fi
-    done < <(/usr/bin/find "$gup_dir/crx_cache" -mindepth 1 -maxdepth 1 -not -name 'metadata.json' -mtime +3 -print0 2>/dev/null)
-  fi
-  if [ -d "$gup_dir" ]; then
-    /usr/bin/find "$gup_dir" -maxdepth 1 -type f -name '*.old' -mtime +3 -delete 2>/dev/null || true
-  fi
-}
-
 # 10. 长效清扫超过 24 小时的中断下载与包解压残骸、超过 3 天的桌面软件更新残留包、已卸载应用残留自动清理，以及无外置盘时终极断链清扫
 clean_stale_local_temp
-clean_stale_app_update_installers
+# 已安装版本由归档程序核对，保留 pending 中的待应用更新
 if [ -f "$STATE_DIR/auto-uninstall-cleaner.py" ]; then
   /usr/bin/python3 "$STATE_DIR/auto-uninstall-cleaner.py" >/dev/null 2>&1 || true
 fi
