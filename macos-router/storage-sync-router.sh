@@ -149,11 +149,11 @@ def transfer(src, dst, cleanup):
                     shutil.copyfileobj(reader, f)
                 f.flush()
                 os.fsync(f.fileno())
-                if stamp(src) != before or not prefix(src, tmp):
+                if stamp(src)[:2] != before[:2] or tmp.stat().st_size < before[2] or not prefix(tmp, src):
                     raise OSError('复制时内容发生变化，稍后重试')
                 shutil.copystat(src, tmp)
                 if prior:
-                    if busy(dst) or stamp(dst) != prior:
+                    if not prefix(dst,tmp) or busy(dst) or stamp(dst) != prior:
                         raise OSError('目标正在变化，稍后重试')
                     os.replace(tmp, dst)
                 else:
@@ -326,7 +326,12 @@ def route_idle(local,target):
     ready = online and (testing or os.path.ismount(volume))
     if ready:
         try:
-            if target.resolve()!=volume.resolve()/target.relative_to(volume): raise OSError('外置目标包含其他链接')
+            expected = volume.resolve()/target.relative_to(volume)
+            # Claude 的「对话」入口兼容既有的同卷桌面版目录，仅允许这两个已知别名。
+            alias = volume.resolve()/'cloude/数据/Claude桌面版'/local.name
+            allow_alias = (target.parent==volume/'cloude/对话' and local.parent==support/'Claude'
+                           and target.resolve()==alias)
+            if target.resolve()!=expected and not allow_alias: raise OSError('外置目标包含其他链接')
             target.mkdir(parents=True,exist_ok=True,mode=0o700)
             with tempfile.TemporaryFile(dir=target): pass
         except OSError:
@@ -782,9 +787,19 @@ if is_volume_mounted && [ ! -L "$HOME_ROOT/Library/Caches/com.google.GeminiMacOS
     [ -f "$store" ] || continue
     snapshot="$VOL/缓存/GeminiMacOS/在线快照/$(basename "$(dirname "$store")")"
     mkdir -p "$snapshot" || continue
-    if /usr/bin/sqlite3 -readonly "$store" ".timeout 1500" ".backup '$snapshot/current.tmp'" && [ "$(/usr/bin/sqlite3 -readonly "$snapshot/current.tmp" 'PRAGMA quick_check;')" = ok ]; then
-      mv -f "$snapshot/current.tmp" "$snapshot/ChatInfo2.snapshot"
-    fi
+    /usr/bin/python3 -B - "$store" "$snapshot" <<'PY_STORE'
+import os,sqlite3,sys,tempfile
+from pathlib import Path
+from contextlib import closing
+src,folder=map(Path,sys.argv[1:])
+with tempfile.TemporaryDirectory(dir=folder) as tmp:
+    db=Path(tmp)/'chat.sqlite'
+    with closing(sqlite3.connect(src.as_uri()+'?mode=ro',uri=True,timeout=2)) as reader, closing(sqlite3.connect(db)) as dest:
+        reader.backup(dest)
+        if dest.execute('PRAGMA quick_check').fetchone()!=('ok',): raise RuntimeError('Gemini 快照未通过校验')
+        dest.execute('PRAGMA journal_mode=DELETE')
+    os.replace(db,folder/'ChatInfo2.snapshot')
+PY_STORE
   done
 fi
 route_optional_cache "$HOME_ROOT/Library/Caches" "$HOME_ROOT/Library/Caches/Codex" "$VOL/缓存/Codex-SysCache"
