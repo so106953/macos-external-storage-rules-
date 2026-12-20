@@ -867,7 +867,7 @@ route_if_present "$HOME_ROOT/.cache/uv" "$VOL/缓存/uv"
 route_if_present "$HOME_ROOT/Library/Caches/Homebrew" "$VOL/缓存/Homebrew"
 route_if_present "$HOME_ROOT/Library/Caches/go-build" "$VOL/缓存/go-build"
 
-# 8. 运行日志全外置（保留内置真实空目录壳以防开机未挂盘时 Electron 报 Failed to get 'logs' path，内部日志文件立即搬往外置盘）
+# 8. 已关闭的诊断日志转存并限时清理。保留本机日志目录，避免断盘时启动失败。
 sync_local_logs_safe() {
   local local_dir="$1"
   local ext_dir="$2"
@@ -879,8 +879,49 @@ sync_local_logs_safe() {
   fi
   if is_volume_mounted; then
     mkdir -p "$ext_dir"
+    # 普通诊断日志不参与版本备份，保持其他数据的防覆盖策略。
     local history="$ext_dir/.历史/$(date +%Y%m%d-%H%M%S)-$$"
-    /usr/bin/rsync -a --backup --backup-dir="$history" "$local_dir/" "$ext_dir/" 2>/dev/null || return 0
+    # 仅处理非日志文件的历史备份，保留不同内容。应用日志由下方按占用状态处理。
+    /usr/bin/rsync -a --exclude='*.log' --exclude='*.log.[0-9]*' --exclude='*.log.gz' --backup --backup-dir="$history" "$local_dir/" "$ext_dir/" 2>/dev/null || return 0
+    /usr/bin/python3 -B - "$local_dir" "$ext_dir" <<'PY_CLOSED'
+import os,re,subprocess,sys,shutil,tempfile
+from pathlib import Path
+src,dst=map(Path,sys.argv[1:])
+if src.resolve()!=src or dst.resolve()!=dst: sys.exit(0)
+def idle(f):
+    r=subprocess.run(['/usr/sbin/lsof','-nP','-t','--',str(f)],capture_output=True)
+    return r.returncode==1 and not r.stdout and not r.stderr
+def stamp(f):
+    s=f.lstat()
+    return s.st_dev,s.st_ino,s.st_mtime_ns,s.st_size,s.st_ctime_ns
+for folder,dirs,files in os.walk(src):
+    if 'CURRENT' in files or any(n.startswith('MANIFEST-') for n in files):
+        dirs.clear()
+        continue
+    dirs[:]=[d for d in dirs if d.lower() not in ('leveldb','indexeddb','databases','sessions','conversations','.git','node_modules','local storage','session storage')]
+    for name in files:
+        if not re.fullmatch(r'(?![0-9]+\.log$).+\.log(?:\.\d+)?(?:\.gz)?',name):continue
+        f=Path(folder)/name
+        t=dst/f.relative_to(src)
+        try:
+            if f.is_symlink() or not f.is_file() or f.stat().st_nlink!=1 or t.resolve()!=t:continue
+            if not idle(f) or (t.exists() and (not t.is_file() or not idle(t))):continue
+            before=stamp(f)
+            previous=stamp(t) if t.exists() else None
+            t.parent.mkdir(parents=True,exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=t.parent) as tmp:
+                copy=Path(tmp)/'log'
+                shutil.copy2(f,copy)
+                if stamp(f)!=before or not idle(f) or stamp(f)!=before:continue
+                if previous:
+                    if stamp(t)!=previous or t.stat().st_mtime_ns>f.stat().st_mtime_ns:continue
+                    os.replace(copy,t)
+                else:
+                    os.link(copy,t)
+                if stamp(f)==before and t.stat().st_size==before[3] and idle(f) and stamp(f)==before:f.unlink()
+        except OSError:
+            continue
+PY_CLOSED
     # 仅当旧日志的每个字节都已包含在同路径新日志开头时，移除本次冗余快照。
     if [ -d "$history" ] && [ ! -L "$history" ]; then
       /usr/bin/python3 -B - "$history" "$ext_dir" <<'PY_LOG'
@@ -901,6 +942,7 @@ PY_LOG
     fi
     local log_f
     while IFS= read -r -d '' log_f; do
+      case "$log_f" in *.log|*.log.[0-9]*|*.log.gz) continue ;; esac
       if ! is_path_in_use "$log_f" && is_volume_mounted && /usr/bin/cmp -s "$log_f" "$ext_dir/${log_f#"$local_dir"/}"; then
         rm -f "$log_f"
       fi
@@ -950,6 +992,62 @@ offload_daemon_log_file "$HOME_ROOT/Library/Logs/ai-proxy-launcher.out.log" "$VO
 offload_daemon_log_file "$HOME_ROOT/Library/Logs/ai-proxy-launcher.err.log" "$VOL/日志/守护服务/ai-proxy-launcher.err.log"
 offload_daemon_log_file "$HOME_ROOT/Library/Logs/auto-uninstall-cleanup.log" "$VOL/日志/守护服务/auto-uninstall-cleanup.log"
 offload_daemon_log_file "$HOME_ROOT/Library/Logs/crd-watchdog.log" "$VOL/日志/守护服务/crd-watchdog.log"
+
+# 只回收应用诊断日志。数据库事务日志、会话、工作区和系统目录不在范围内。
+prune_diagnostic_logs() {
+  local mounted=off
+  is_volume_mounted && mounted=on
+  /usr/bin/python3 -B - "$HOME_ROOT" "$VOL" "$mounted" "${ROUTER_TEST_HOME:-}" <<'PY_PRUNE'
+import os, re, stat, subprocess, sys, time
+from pathlib import Path
+home,vol=map(Path,sys.argv[1:3])
+online=sys.argv[3]=='on' and (bool(sys.argv[4]) or os.path.ismount(vol))
+cutoff=time.time()-900
+ordinary=re.compile(r'^(?![0-9]+\.log$).+\.log(?:\.\d+)?(?:\.gz)?$')
+excluded={'leveldb','indexeddb','local storage','session storage','databases','sessions','conversations','.git','node_modules'}
+def available(p):
+    r=subprocess.run(['/usr/sbin/lsof','-nP','-t','--',str(p)],capture_output=True)
+    return r.returncode==1 and not r.stdout and not r.stderr
+def clear(p,root):
+    try:
+        if not ordinary.fullmatch(p.name) or p.is_symlink(): return
+        s=p.lstat()
+        if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1 or s.st_mtime>cutoff: return
+        if p.resolve()!=p or s.st_dev!=root.stat().st_dev or not available(p): return
+        t=p.lstat()
+        if (s.st_ino,s.st_mtime_ns,s.st_size,s.st_ctime_ns)==(t.st_ino,t.st_mtime_ns,t.st_size,t.st_ctime_ns):
+            p.unlink()
+    except OSError:
+        pass
+def sweep(root,archive=False):
+    if not root.is_dir() or root.is_symlink() or root.resolve()!=root: return
+    for folder,dirs,files in os.walk(root):
+        d=Path(folder)
+        dirs[:]=[n for n in dirs if n.lower() not in excluded and not (d/n).is_symlink()]
+        if 'CURRENT' in files or any(n.startswith('MANIFEST-') for n in files):
+            dirs.clear()
+            continue
+        for name in files: clear(d/name,root)
+    if archive:
+        for folder,dirs,files in os.walk(root,topdown=False):
+            d=Path(folder)
+            if '.历史' in d.relative_to(root).parts:
+                try: d.rmdir()
+                except OSError: pass
+
+if online:
+    sweep(vol/'日志',True)
+local=home/'Library/Logs'
+for name in ('com.openai.codex','Antigravity','Claude','Antigravity IDE'):
+    sweep(local/name)
+for name in ('antigravity','antigravity-ide'):
+    sweep(home/'.gemini'/name/'log')
+for path in ('Library/Application Support/Antigravity IDE/logs','Library/Caches/com.google.GeminiMacOS/Logs',
+             'Library/Caches/com.meta.endo/DebugLogs'):
+    sweep(home/path)
+PY_PRUNE
+}
+prune_diagnostic_logs
 
 clean_stale_local_temp() {
   local scan_dir=""
