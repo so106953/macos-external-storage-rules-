@@ -215,47 +215,146 @@ sync_agy_brain_dir() {
   fi
 }
 
+# 直接切换 Codex 会话目录。旧文件句柄仍写入原 inode，等关闭后再校验清理。
 sync_codex_sessions() {
-  local local_dir="$HOME_ROOT/.codex/sessions"
-  local ext_dir="$VOL/codex-data/sessions"
-  mkdir -p "$local_dir"
+  local mode=off
+  is_volume_mounted && mode=on
+  /usr/bin/python3 -B - "$HOME_ROOT/.codex" "$VOL" "$mode" "${ROUTER_TEST_HOME:-}" <<'PY_SESSIONS'
+import ctypes, os, shutil, subprocess, sys, tempfile, uuid
+from pathlib import Path
 
-  if is_volume_mounted; then
-    mkdir -p "$ext_dir"
-    local file rel ext_file
-    while IFS= read -r -d '' file; do
-      rel="${file#$local_dir/}"
-      mkdir -p "$(dirname "$ext_dir/$rel")"
-      if is_path_in_use "$file" || is_recently_modified "$file"; then
-        if cp -p "$file" "$ext_dir/$rel.tmp" && mv -f "$ext_dir/$rel.tmp" "$ext_dir/$rel"; then
-          :
-        else
-          rm -f "$ext_dir/$rel.tmp"
-        fi
-      else
-        if cp -p "$file" "$ext_dir/$rel.tmp" && mv -f "$ext_dir/$rel.tmp" "$ext_dir/$rel" && [ -e "$ext_dir/$rel" ]; then
-          ln -sfn "$ext_dir/$rel" "$file"
-        else
-          rm -f "$ext_dir/$rel.tmp"
-        fi
-      fi
-    done < <(find "$local_dir" -type f -name "*.jsonl" -print0 2>/dev/null)
+base, volume = map(Path, sys.argv[1:3])
+online = sys.argv[3] == 'on'
+testing = bool(sys.argv[4])
+base.mkdir(parents=True, exist_ok=True)
+lib = ctypes.CDLL(None, use_errno=True)
 
-    while IFS= read -r -d '' ext_file; do
-      rel="${ext_file#$ext_dir/}"
-      mkdir -p "$(dirname "$local_dir/$rel")"
-      if [ ! -e "$local_dir/$rel" ] && [ ! -L "$local_dir/$rel" ]; then
-        ln -s "$ext_file" "$local_dir/$rel"
-      fi
-    done < <(find "$ext_dir" -type f -name "*.jsonl" -print0 2>/dev/null)
-  else
-    local link
-    while IFS= read -r -d '' link; do
-      if [ ! -e "$link" ]; then
-        rm -f "$link"
-      fi
-    done < <(find "$local_dir" -type l -print0 2>/dev/null)
-  fi
+def swap(a, b):
+    # macOS RENAME_SWAP 原子互换，避免切换期间应用创建同名目录。
+    if lib.renamex_np(os.fsencode(a), os.fsencode(b), 2):
+        n = ctypes.get_errno()
+        raise OSError(n, os.strerror(n))
+
+def busy(path):
+    r = subprocess.run(['/usr/sbin/lsof', '-t', '--', str(path)], capture_output=True)
+    return r.returncode != 1 or bool(r.stdout or r.stderr)
+
+def prefix(a, b):
+    with a.open('rb') as left, b.open('rb') as right:
+        while True:
+            data = left.read(262144)
+            if not data:
+                return True
+            if data != right.read(len(data)):
+                return False
+
+def stamp(p):
+    st = p.stat()
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+def transfer(src, dst, cleanup):
+    if dst.is_symlink():
+        raise OSError('目标文件是符号链接')
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    before = stamp(src)
+    # 仅允许追加型日志向前推进，决不以落后的内置副本覆盖外置新内容。
+    if not dst.exists() or not prefix(src, dst):
+        prior = stamp(dst) if dst.exists() else None
+        if prior and (busy(dst) or not prefix(dst, src)):
+            raise OSError('外置文件使用中或内容分叉，保留两份等待核对')
+        with tempfile.NamedTemporaryFile(dir=dst.parent, delete=False) as f:
+            tmp = Path(f.name)
+            try:
+                with src.open('rb') as reader:
+                    shutil.copyfileobj(reader, f)
+                f.flush()
+                os.fsync(f.fileno())
+                if stamp(src) != before or not prefix(src, tmp):
+                    raise OSError('复制时内容发生变化，稍后重试')
+                shutil.copystat(src, tmp)
+                if prior:
+                    if busy(dst) or stamp(dst) != prior:
+                        raise OSError('目标正在变化，稍后重试')
+                    os.replace(tmp, dst)
+                else:
+                    os.link(tmp, dst)
+            finally:
+                tmp.unlink(missing_ok=True)
+    if cleanup and not busy(src) and stamp(src) == before and prefix(src, dst) and stamp(src) == before:
+        src.unlink()
+
+def drain(folder, target, cleanup):
+    if folder.is_symlink() or not folder.is_dir():
+        return
+    for root, dirs, files in os.walk(folder, topdown=False):
+        for name in files + dirs:
+            src = Path(root) / name
+            dst = target / src.relative_to(folder)
+            if src.is_symlink():
+                if cleanup and os.readlink(src) == str(dst) and dst.is_file():
+                    src.unlink()
+                continue
+            if src.is_dir():
+                if cleanup and not any(src.iterdir()):
+                    src.rmdir()
+                continue
+            if name == '.DS_Store':
+                if cleanup:
+                    src.unlink()
+                continue
+            if not src.is_file() or not dst.parent.resolve().is_relative_to(target.resolve()):
+                raise OSError('会话目录包含异常路径')
+            transfer(src, dst, cleanup)
+    if cleanup and not any(folder.iterdir()):
+        folder.rmdir()
+
+def route(name):
+    local = base / name
+    target = volume / 'codex-data' / name
+    if local.is_symlink() and os.readlink(local) != str(target):
+        raise OSError('保留未知来源的目录链接')
+    ready = online and (testing or os.path.ismount(volume))
+    if ready:
+        try:
+            if target.parent.is_symlink() or target.is_symlink():
+                raise OSError('目标目录不可为链接')
+            target.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryFile(dir=target):
+                pass
+        except OSError:
+            ready = False
+    if not ready:
+        if local.is_symlink():
+            stage = base / ('.router-offline-' + uuid.uuid4().hex)
+            stage.mkdir(mode=0o700)
+            swap(local, stage)
+            stage.unlink()
+        else:
+            local.mkdir(mode=0o700, exist_ok=True)
+        return
+    pattern = '.router-pending-' + name + '-'
+    if not local.is_symlink():
+        if local.exists():
+            drain(local, target, False)
+            stage = base / (pattern + uuid.uuid4().hex)
+            stage.symlink_to(target)
+            try:
+                swap(local, stage)
+            except OSError:
+                stage.unlink()
+                raise
+        else:
+            local.symlink_to(target)
+    for stage in base.glob(pattern + '*'):
+        if stage.is_dir() and not stage.is_symlink():
+            drain(stage, target, True)
+
+for name in ('sessions', 'archived_sessions'):
+    try:
+        route(name)
+    except OSError as e:
+        print('[Codex] ' + name + ' 切换未完成，保留原文件，下轮重试：' + str(e), file=sys.stderr)
+PY_SESSIONS
 }
 
 sync_flat_items() {
@@ -541,6 +640,8 @@ sweep_desktop_to_external() {
   done
 }
 
+sync_codex_sessions
+
 # 离线项目回迁、同名合并、冷缓存与已安装版本归档
 route_mode=off
 is_volume_mounted && route_mode=on
@@ -702,8 +803,6 @@ if [ -d "$HOME_ROOT/.gemini/antigravity-ide" ]; then
 fi
 
 # 3. Codex 会话、生图与缓存
-sync_codex_sessions
-sync_flat_items "$HOME_ROOT/.codex/archived_sessions" "$VOL/codex-data/archived_sessions"
 sync_flat_items "$HOME_ROOT/.codex/generated_images" "$VOL/codex-data/generated_images"
 route_cache_dir "$HOME_ROOT/.codex/cache" "$VOL/codex-data/cache"
 
