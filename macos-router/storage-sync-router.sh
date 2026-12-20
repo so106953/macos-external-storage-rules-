@@ -281,14 +281,16 @@ def merge_idle(root,target,cleanup):
     if not cleanup:
         for src,dst in items:
             if src.is_symlink() or not src.is_file(): continue
-            if src.name.endswith(('.db','.store')) and dst.exists():
+            if src.name.endswith(('.db','.store')) and (dst.exists() or any(Path(str(dst)+s).exists() for s in ('-wal','-shm','-journal'))):
                 for suffix in ('-wal','-shm','-journal'):
-                    if Path(str(src)+suffix).exists()!=Path(str(dst)+suffix).exists():
+                    if not dst.exists() or Path(str(src)+suffix).exists()!=Path(str(dst)+suffix).exists():
                         raise OSError('数据库伴随文件不一致')
 
     for src,dst in items:
         if src.is_symlink() or src.is_dir():
             continue
+        if src.name.endswith(('-shm','-wal','-journal')) and not src.with_name(src.name.rsplit('-',1)[0]).is_file():
+            raise OSError('缺少数据库主文件，保留原目录')
         if dst.exists() and not identical(src,dst):
             raise OSError('同路径内容不同，保留两端，等待核对')
     for src,dst in reversed(items):
@@ -368,7 +370,7 @@ def route_idle(local,target):
 pairs = [(base/x,volume/'codex-data'/x) for x in ('generated_images','visualizations','dictation-history')]
 for x in ('claude-code-sessions','local-agent-mode-sessions'):
     pairs.append((support/'Claude'/x,volume/'cloude/对话'/x))
-for x in ('projects','file-history','transcripts'):
+for x in ('projects','file-history','transcripts','sessions','plans'):
     if (home/'.claude').is_dir():
         pairs.append((home/'.claude'/x,volume/'cloude/对话/CLI'/x))
 for app,folder in [('antigravity','Data'),('antigravity-ide','Data-IDE')]:
@@ -381,6 +383,21 @@ pairs.extend([
     (cache/'com.google.GeminiMacOS/PerformanceLogs',volume/'日志/Gemini-性能'),
     (support/'Antigravity IDE/logs',volume/'日志/Antigravity-IDE-编辑器'),
 ])
+# 只接管已有工具的独立文件缓存，不触碰认证数据库、浏览器配置或更新目录。
+for bundle in ('com.openai.codex','com.openai.sky.CUAService','com.anthropic.claudefordesktop',
+               'com.meta.endo','com.google.GeminiMacOS','com.google.antigravity','boo.peekaboo.mac'):
+    path=cache/bundle/'fsCachedData'
+    if path.is_dir() or path.is_symlink():
+        pairs.append((path,volume/'缓存/AI文件缓存'/bundle))
+for local,target in [
+    (home/'.gemini/tmp',volume/'AI/Gemini/CLI会话'),
+    (home/'.gemini/history',volume/'AI/Gemini/CLI历史'),
+    (home/'.claude/debug',volume/'日志/Claude-CLI'),
+    (cache/'claude-cli-nodejs',volume/'缓存/Claude-CLI'),
+    (cache/'com.meta.endo/DebugLogs',volume/'日志/Muse'),
+]:
+    if local.is_dir() or local.is_symlink():
+        pairs.append((local,target))
 for local,target in pairs:
     try:
         route_idle(local,target)
