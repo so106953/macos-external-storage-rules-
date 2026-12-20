@@ -67,7 +67,7 @@ is_recently_modified() {
 }
 
 if [ -z "${ROUTER_FORCE_MOUNT_STATE:-}" ] && [ -z "${ROUTER_TEST_HOME:-}" ] && ! is_volume_mounted; then
-  boot_sec="$(/usr/sbin/sysctl -n kern.boottime 2>/dev/null | /usr/bin/awk -F'sec = ' '{print $2}' | /usr/bin/awk -F',' '{print $1}' | /usr/bin/tr -d ' ')"
+  boot_sec="$(/usr/sbin/sysctl -n kern.boottime 2>/dev/null | /usr/bin/awk -F'[=,]' '{gsub(/[^0-9]/,"",$2);print $2}')"
   now_sec="$(/bin/date +%s)"
   if [[ "$boot_sec" =~ ^[0-9]+$ ]] && [[ "$now_sec" =~ ^[0-9]+$ ]] && [ $((now_sec - boot_sec)) -lt 90 ]; then
     for _ in 1 2 3 4 5; do
@@ -95,128 +95,8 @@ if is_volume_mounted; then
   fi
 fi
 
-sync_agy_conversations_dir() {
-  local local_dir="$1"
-  local ext_dir="$2"
-  mkdir -p "$local_dir"
-
-  if is_volume_mounted; then
-    mkdir -p "$ext_dir"
-    local item base ext_item
-    for item in "$local_dir"/*; do
-      [ -e "$item" ] || [ -L "$item" ] || continue
-      base="$(basename "$item")"
-      case "$base" in
-        .|..|.DS_Store|*.db-wal|*.db-shm|*.tmp|*.bak_tmp)
-          continue
-          ;;
-      esac
-      if [ -f "$item" ] && [ ! -L "$item" ]; then
-        if [[ "$base" == *.db ]] && { [ -e "${item}-wal" ] || [ -e "${item}-shm" ] || is_path_in_use "$item" || is_recently_modified "$item"; }; then
-          rm -f "$ext_dir/$base.bak_tmp"
-          if /usr/bin/sqlite3 "$item" ".timeout 2000" ".backup '$ext_dir/$base.bak_tmp'" >/dev/null 2>&1; then
-            mv -f "$ext_dir/$base.bak_tmp" "$ext_dir/$base"
-          else
-            rm -f "$ext_dir/$base.bak_tmp"
-          fi
-        else
-          if cp -p "$item" "$ext_dir/$base.tmp" && mv -f "$ext_dir/$base.tmp" "$ext_dir/$base" && [ -e "$ext_dir/$base" ]; then
-            ln -sfn "$ext_dir/$base" "$item"
-          else
-            rm -f "$ext_dir/$base.tmp"
-          fi
-        fi
-      fi
-    done
-
-    for ext_item in "$ext_dir"/*; do
-      [ -e "$ext_item" ] || continue
-      base="$(basename "$ext_item")"
-      case "$base" in
-        .|..|.DS_Store|*.tmp|*.bak_tmp|*.db-wal|*.db-shm)
-          continue
-          ;;
-      esac
-      if [ ! -e "$local_dir/$base" ] && [ ! -L "$local_dir/$base" ]; then
-        ln -s "$ext_item" "$local_dir/$base"
-      fi
-    done
-  else
-    local item
-    for item in "$local_dir"/*; do
-      if [ -L "$item" ] && [ ! -e "$item" ]; then
-        rm -f "$item"
-      fi
-    done
-  fi
-}
-
-sync_agy_brain_dir() {
-  local local_dir="$1"
-  local conv_dir="$2"
-  local ext_dir="$3"
-  mkdir -p "$local_dir"
-
-  if is_volume_mounted; then
-    mkdir -p "$ext_dir"
-    local item base ext_item
-    for item in "$local_dir"/*; do
-      [ -e "$item" ] || [ -L "$item" ] || continue
-      base="$(basename "$item")"
-      case "$base" in
-        .|..|.DS_Store)
-          continue
-          ;;
-      esac
-      if [ ! -L "$item" ] && [ -e "$item" ]; then
-        if [ "$base" = "tempmediaStorage" ] || [ -e "$conv_dir/${base}.db-wal" ] || [ -e "$conv_dir/${base}.db-shm" ] || is_recently_modified "$conv_dir/${base}.db" || is_path_in_use "$item"; then
-          if [ -d "$item" ]; then
-            mkdir -p "$ext_dir/$base"
-            /usr/bin/rsync -a "$item/" "$ext_dir/$base/"
-          else
-            /usr/bin/rsync -a "$item" "$ext_dir/"
-          fi
-        else
-          if [ -d "$item" ]; then
-            mkdir -p "$ext_dir/$base"
-            if /usr/bin/rsync -a "$item/" "$ext_dir/$base/"; then
-              rm -rf "$item"
-              ln -sfn "$ext_dir/$base" "$item"
-            fi
-          else
-            if /usr/bin/rsync -a "$item" "$ext_dir/"; then
-              rm -f "$item"
-              ln -sfn "$ext_dir/$base" "$item"
-            fi
-          fi
-        fi
-      fi
-    done
-
-    for ext_item in "$ext_dir"/*; do
-      [ -e "$ext_item" ] || continue
-      base="$(basename "$ext_item")"
-      case "$base" in
-        .|..|.DS_Store|tempmediaStorage)
-          continue
-          ;;
-      esac
-      if [ ! -e "$local_dir/$base" ] && [ ! -L "$local_dir/$base" ]; then
-        ln -s "$ext_item" "$local_dir/$base"
-      fi
-    done
-  else
-    local item
-    for item in "$local_dir"/*; do
-      if [ -L "$item" ] && [ ! -e "$item" ]; then
-        rm -f "$item"
-      fi
-    done
-  fi
-}
-
 # 直接切换 Codex 会话目录。旧文件句柄仍写入原 inode，等关闭后再校验清理。
-sync_codex_sessions() {
+sync_ai_sessions() {
   local mode=off
   is_volume_mounted && mode=on
   /usr/bin/python3 -B - "$HOME_ROOT/.codex" "$VOL" "$mode" "${ROUTER_TEST_HOME:-}" <<'PY_SESSIONS'
@@ -354,59 +234,155 @@ for name in ('sessions', 'archived_sessions'):
         route(name)
     except OSError as e:
         print('[Codex] ' + name + ' 切换未完成，保留原文件，下轮重试：' + str(e), file=sys.stderr)
+# 普通应用目录按文件完整核验，SQLite 及其辅助文件仅在整个目录空闲时切换。
+home = base.parent
+support = home / 'Library/Application Support'
+cache = home / 'Library/Caches'
+def occupied(folder):
+    r = subprocess.run(['/usr/sbin/lsof','-nP','-t','+D',str(folder)], capture_output=True)
+    return bool(r.stdout or r.stderr) or r.returncode != 1
+
+def identical(a, b):
+    return a.is_file() and not a.is_symlink() and b.is_file() and not b.is_symlink() and a.stat().st_size == b.stat().st_size and prefix(a,b)
+
+def entries(root, target):
+    # 不遍历旧版逐文件链接。未知链接、套接字或目录类型冲突均保留原位。
+    for src in root.iterdir():
+        dst = target / src.name
+        if dst.is_symlink():
+            raise OSError('目标是链接，保留原目录')
+        if src.is_symlink():
+            if os.readlink(src) != str(dst) or not dst.exists():
+                raise OSError('保留非托管链接')
+        elif src.is_dir():
+            if dst.exists() and not dst.is_dir():
+                raise OSError('目录类型冲突')
+            yield from entries(src,dst)
+        elif not src.is_file():
+            raise OSError('存在特殊文件，暂不切换')
+        yield src,dst
+
+def copy_checked(src,dst):
+    before = stamp(src)
+    with tempfile.TemporaryDirectory(dir=dst.parent) as temp:
+        tmp = Path(temp)/'copy'
+        shutil.copy2(src,tmp)
+        if before != stamp(src) or not identical(src,tmp):
+            raise OSError('源文件正在变化')
+        with tmp.open('rb') as f:
+            os.fsync(f.fileno())
+        os.link(tmp,dst)
+
+def merge_idle(root,target,cleanup):
+    if occupied(root):
+        return False
+    items = list(entries(root,target))
+    # 同名数据库的主文件与伴随文件必须整组匹配，不能混用两块盘的事务日志。
+    if not cleanup:
+        for src,dst in items:
+            if src.is_symlink() or not src.is_file(): continue
+            if src.name.endswith(('.db','.store')) and dst.exists():
+                for suffix in ('-wal','-shm','-journal'):
+                    if Path(str(src)+suffix).exists()!=Path(str(dst)+suffix).exists():
+                        raise OSError('数据库伴随文件不一致')
+
+    for src,dst in items:
+        if src.is_symlink() or src.is_dir():
+            continue
+        if dst.exists() and not identical(src,dst):
+            raise OSError('同路径内容不同，保留两端，等待核对')
+    for src,dst in reversed(items):
+        if src.is_symlink():
+            continue
+        if src.is_dir():
+            dst.mkdir(exist_ok=True,mode=0o700)
+        elif not dst.exists():
+            copy_checked(src,dst)
+    if occupied(root):
+        return False
+    checked = list(entries(root,target))
+    if cleanup:
+        for src,dst in checked:
+            if src.is_symlink(): continue
+            if src.is_file() and not identical(src,dst): return False
+        if occupied(root): return False
+    for src,dst in checked:
+        if src.is_symlink():
+            if cleanup: src.unlink()
+        elif src.is_dir():
+            if not dst.is_dir(): return False
+            if cleanup: src.rmdir()
+        elif not identical(src,dst):
+            return False
+        elif cleanup:
+            src.unlink()
+    if cleanup: root.rmdir()
+    return True
+
+def route_idle(local,target):
+    if not local.parent.is_dir() or local.parent.resolve()!=local.parent: return
+    if local.is_symlink() and os.readlink(local)!=str(target):
+        raise OSError('未知来源的链接')
+    ready = online and (testing or os.path.ismount(volume))
+    if ready:
+        try:
+            if target.resolve()!=volume.resolve()/target.relative_to(volume): raise OSError('外置目标包含其他链接')
+            target.mkdir(parents=True,exist_ok=True,mode=0o700)
+            with tempfile.TemporaryFile(dir=target): pass
+        except OSError:
+            ready=False
+    if not ready:
+        if local.is_symlink():
+            stage=local.parent/('.router-offline-'+uuid.uuid4().hex)
+            stage.mkdir(mode=0o700)
+            swap(local,stage)
+            stage.unlink()
+        else:
+            local.mkdir(exist_ok=True,mode=0o700)
+        return
+    marker='.router-idle-'+local.name+'-'
+    if not local.is_symlink():
+        if local.exists():
+            if not testing and local == cache/'com.google.GeminiMacOS/Gemini':
+                if subprocess.run(['/usr/bin/pgrep','-x','Gemini'],stdout=subprocess.DEVNULL).returncode != 1:
+                    return
+            if not local.is_dir() or occupied(target) or not merge_idle(local,target,False): return
+            stage=local.parent/(marker+uuid.uuid4().hex)
+            stage.symlink_to(target)
+            try:
+                swap(local,stage)
+            except OSError:
+                stage.unlink()
+                raise
+        else:
+            local.symlink_to(target)
+    for stage in local.parent.glob(marker+'*'):
+        if stage.is_dir() and not stage.is_symlink() and not occupied(target):
+            merge_idle(stage,target,True)
+
+pairs = [(base/x,volume/'codex-data'/x) for x in ('generated_images','visualizations','dictation-history')]
+for x in ('claude-code-sessions','local-agent-mode-sessions'):
+    pairs.append((support/'Claude'/x,volume/'cloude/对话'/x))
+for x in ('projects','file-history','transcripts'):
+    if (home/'.claude').is_dir():
+        pairs.append((home/'.claude'/x,volume/'cloude/对话/CLI'/x))
+for app,folder in [('antigravity','Data'),('antigravity-ide','Data-IDE')]:
+    for name in ('conversations','brain','voice_chats','annotations','chapter_titles'):
+        pairs.append((home/'.gemini'/app/name,volume/'AI/Gemini'/folder/name))
+pairs.extend([
+    (home/'.gemini/tasks',volume/'AI/Gemini/任务'),
+    (cache/'com.google.GeminiMacOS/Gemini',volume/'AI/Gemini/桌面会话'),
+    (cache/'com.google.GeminiMacOS/Logs',volume/'日志/Gemini-客户端'),
+    (cache/'com.google.GeminiMacOS/PerformanceLogs',volume/'日志/Gemini-性能'),
+    (support/'Antigravity IDE/logs',volume/'日志/Antigravity-IDE-编辑器'),
+])
+for local,target in pairs:
+    try:
+        route_idle(local,target)
+    except OSError as exc:
+        print('[AI目录]',local.name,exc,file=sys.stderr)
+
 PY_SESSIONS
-}
-
-sync_flat_items() {
-  local local_dir="$1"
-  local ext_dir="$2"
-
-  if [ -L "$local_dir" ]; then
-    rm -f "$local_dir"
-  fi
-  mkdir -p "$local_dir"
-
-  if is_volume_mounted; then
-    mkdir -p "$ext_dir"
-    local item base ext_item
-    for item in "$local_dir"/*; do
-      [ -e "$item" ] || [ -L "$item" ] || continue
-      base="$(basename "$item")"
-      case "$base" in
-        .|..|.DS_Store)
-          continue
-          ;;
-      esac
-      if [ ! -L "$item" ] && [ -e "$item" ]; then
-        if ! is_path_in_use "$item"; then
-          if /usr/bin/rsync -a "$item" "$ext_dir/"; then
-            rm -rf "$item"
-            ln -sfn "$ext_dir/$base" "$item"
-          fi
-        fi
-      fi
-    done
-
-    for ext_item in "$ext_dir"/*; do
-      [ -e "$ext_item" ] || continue
-      base="$(basename "$ext_item")"
-      case "$base" in
-        .|..|.DS_Store)
-          continue
-          ;;
-      esac
-      if [ ! -e "$local_dir/$base" ] && [ ! -L "$local_dir/$base" ]; then
-        ln -s "$ext_item" "$local_dir/$base"
-      fi
-    done
-  else
-    local item
-    for item in "$local_dir"/*; do
-      if [ -L "$item" ] && [ ! -e "$item" ]; then
-        rm -f "$item"
-      fi
-    done
-  fi
 }
 
 route_cache_dir() {
@@ -640,7 +616,7 @@ sweep_desktop_to_external() {
   done
 }
 
-sync_codex_sessions
+sync_ai_sessions
 
 # 离线项目回迁、同名合并、冷缓存与已安装版本归档
 route_mode=off
@@ -782,35 +758,14 @@ for name in ('clang/ModuleCache','org.blenderfoundation.blender'):
     for x in (c/name).glob('*'):
         if x.is_dir():attempt(archive,x,v/'缓存/开发工具冷缓存'/name/x.name,7*86400)
 for folder in cache.glob('*/Logs'):
-    if folder.parent.name.startswith('com.apple.'):continue
+    if folder.is_symlink() or folder.parent.name.startswith('com.apple.'):continue
     for f in folder.glob('*.log*'):
         if f.is_file():attempt(archive,f,v/'日志'/folder.parent.name/f.name,900)
 if ready():(v/'日志/守护服务/归档巡检时间').touch()
 PY_EXTRA
 fi
-# 1. Antigravity 桌面版
-sync_agy_conversations_dir "$HOME_ROOT/.gemini/antigravity/conversations" "$VOL/AI/Gemini/Data/conversations"
-sync_agy_brain_dir "$HOME_ROOT/.gemini/antigravity/brain" "$HOME_ROOT/.gemini/antigravity/conversations" "$VOL/AI/Gemini/Data/brain"
-# 插件市场安装需要从 cache/marketplaces 同盘 rename 到 ~/.gemini/config/plugins，保留内置盘避免 cross-device link（仅约 11MB）
-# route_cache_dir "$HOME_ROOT/.gemini/antigravity/cache" "$VOL/AI/Gemini/Data/cache"
-
-# 2. Antigravity IDE 版（存在时同步与外置）
-if [ -d "$HOME_ROOT/.gemini/antigravity-ide" ]; then
-  sync_agy_conversations_dir "$HOME_ROOT/.gemini/antigravity-ide/conversations" "$VOL/AI/Gemini/Data-IDE/conversations"
-  sync_agy_brain_dir "$HOME_ROOT/.gemini/antigravity-ide/brain" "$HOME_ROOT/.gemini/antigravity-ide/conversations" "$VOL/AI/Gemini/Data-IDE/brain"
-  # 同样保留内置盘，避免插件安装跨盘 rename 报错
-  # route_cache_dir "$HOME_ROOT/.gemini/antigravity-ide/cache" "$VOL/AI/Gemini/Data-IDE/cache"
-fi
-
-# 3. Codex 会话、生图与缓存
-sync_flat_items "$HOME_ROOT/.codex/generated_images" "$VOL/codex-data/generated_images"
+# AI 会话已在项目回迁之前切换。插件市场缓存与安装目录需要同卷。
 route_cache_dir "$HOME_ROOT/.codex/cache" "$VOL/codex-data/cache"
-
-# 4. Claude 会话
-if [ -d "$HOME_ROOT/Library/Application Support/Claude" ]; then
-  sync_flat_items "$HOME_ROOT/Library/Application Support/Claude/local-agent-mode-sessions" "$VOL/cloude/对话/local-agent-mode-sessions"
-  sync_flat_items "$HOME_ROOT/Library/Application Support/Claude/claude-code-sessions" "$VOL/cloude/对话/claude-code-sessions"
-fi
 
 # 5. Electron / Chromium 桌面软件通用缓存引擎
 route_electron_app_caches "$HOME_ROOT/Library/Application Support/antigravity" "$VOL/AI/Gemini/Data/app-cache"
@@ -821,25 +776,17 @@ route_electron_app_caches "$HOME_ROOT/Library/Application Support/微信开发�
 route_electron_app_caches "$HOME_ROOT/Library/Application Support/com.meta.endo" "$VOL/缓存/Muse-app-cache"
 
 # 6. 其余已装软件专属缓存、快照与日志
-# Gemini.app 核心 CoreData 状态库必须留在内置盘防热拔盘 SIGBUS，有盘时做单向安全热备
-backup_gemini_macos_store() {
-  local local_gemini="$HOME_ROOT/Library/Caches/com.google.GeminiMacOS/Gemini"
-  local ext_gemini="$VOL/缓存/GeminiMacOS"
-  [ -d "$HOME_ROOT/Library/Caches/com.google.GeminiMacOS" ] || return 0
-  if [ -L "$local_gemini" ]; then
-    if ! is_path_in_use "$local_gemini"; then
-      rm -f "$local_gemini"
-      mkdir -p "$local_gemini"
-      if is_volume_mounted && [ -d "$ext_gemini" ]; then
-        /usr/bin/rsync -a "$ext_gemini/" "$local_gemini/" 2>/dev/null || true
-      fi
+# Gemini 运行中不切换 Core Data，使用 SQLite 快照包含 WAL 中已提交的数据。
+if is_volume_mounted && [ ! -L "$HOME_ROOT/Library/Caches/com.google.GeminiMacOS/Gemini" ]; then
+  for store in "$HOME_ROOT/Library/Caches/com.google.GeminiMacOS/Gemini"/*/ChatInfo2.store; do
+    [ -f "$store" ] || continue
+    snapshot="$VOL/缓存/GeminiMacOS/在线快照/$(basename "$(dirname "$store")")"
+    mkdir -p "$snapshot" || continue
+    if /usr/bin/sqlite3 -readonly "$store" ".timeout 1500" ".backup '$snapshot/current.tmp'" && [ "$(/usr/bin/sqlite3 -readonly "$snapshot/current.tmp" 'PRAGMA quick_check;')" = ok ]; then
+      mv -f "$snapshot/current.tmp" "$snapshot/ChatInfo2.snapshot"
     fi
-  elif is_volume_mounted && [ -d "$local_gemini" ]; then
-    mkdir -p "$ext_gemini"
-    /usr/bin/rsync -a --exclude='*-wal' --exclude='*-shm' "$local_gemini/" "$ext_gemini/" 2>/dev/null || true
-  fi
-}
-backup_gemini_macos_store
+  done
+fi
 route_optional_cache "$HOME_ROOT/Library/Caches" "$HOME_ROOT/Library/Caches/Codex" "$VOL/缓存/Codex-SysCache"
 if [ -d "$HOME_ROOT/.peekaboo/snapshots" ]; then
   for pk_item in "$HOME_ROOT/.peekaboo/snapshots"/*; do
@@ -900,7 +847,26 @@ sync_local_logs_safe() {
   fi
   if is_volume_mounted; then
     mkdir -p "$ext_dir"
-    /usr/bin/rsync -a --backup --backup-dir="$ext_dir/.历史/$(date +%Y%m%d-%H%M%S)-$$" "$local_dir/" "$ext_dir/" 2>/dev/null || return 0
+    local history="$ext_dir/.历史/$(date +%Y%m%d-%H%M%S)-$$"
+    /usr/bin/rsync -a --backup --backup-dir="$history" "$local_dir/" "$ext_dir/" 2>/dev/null || return 0
+    # 仅当旧日志的每个字节都已包含在同路径新日志开头时，移除本次冗余快照。
+    if [ -d "$history" ] && [ ! -L "$history" ]; then
+      /usr/bin/python3 -B - "$history" "$ext_dir" <<'PY_LOG'
+from pathlib import Path
+import sys,os
+old,new = map(Path,sys.argv[1:])
+for root,dirs,files in os.walk(old,topdown=False):
+    for name in files:
+        src=Path(root)/name
+        dst=new/src.relative_to(old)
+        if src.is_symlink() or not dst.is_file() or dst.resolve()!=dst or src.stat().st_size>dst.stat().st_size:continue
+        with src.open('rb') as a,dst.open('rb') as b:
+            for block in iter(lambda:a.read(262144),b''):
+                if block!=b.read(len(block)): break
+            else:src.unlink()
+    if not any(Path(root).iterdir()):Path(root).rmdir()
+PY_LOG
+    fi
     local log_f
     while IFS= read -r -d '' log_f; do
       if ! is_path_in_use "$log_f" && is_volume_mounted && /usr/bin/cmp -s "$log_f" "$ext_dir/${log_f#"$local_dir"/}"; then
