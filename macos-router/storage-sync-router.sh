@@ -727,26 +727,37 @@ def archive(p,d,age):
 def attempt(fn,*args):
     try:fn(*args)
     except Exception as e:print('归档待重试',type(e).__name__,str(e)[:180],file=sys.stderr)
-def project(p,d,link):
-    if p.is_symlink():
-        if os.readlink(p)!=str(d) or online:return
-        p.unlink()
+def project(p,d):
+    # 正常在线时仅核对入口，不遍历项目，不写本机副本。
+    if p.parent.resolve()!=p.parent:return
+    if p.is_symlink() and os.readlink(p)!=str(d):return
     if not online:
-        if link:p.mkdir(parents=True,exist_ok=True)
+        if p.is_symlink():p.unlink()
+        if not os.path.lexists(p):p.mkdir(parents=True,exist_ok=True)
         return
     if not ready() or d.resolve()!=d.absolute():return
-    d.mkdir(parents=True,exist_ok=True)
-    if p.is_dir() and p.resolve()==p:
-        for x in list(p.iterdir()):attempt(archive,x,d/x.name,900)
-        if any(p.iterdir()):return
+    if not d.is_dir():d.mkdir(parents=True,exist_ok=True)
+    if not ready() or d.stat().st_dev!=dev:return
+    if p.is_symlink():return
+    if p.is_dir():
+        # 仅断盘期间形成的真实目录需要合并，仍在编辑的内容不移动。
+        for x in list(p.iterdir()):
+            if x.name=='.DS_Store' and x.is_file() and not x.is_symlink():
+                if not occupied(x):x.unlink()
+                continue
+            attempt(archive,x,d/x.name,900)
+        if any(p.iterdir()) or occupied(p):return
         p.rmdir()
-    if link and not os.path.lexists(p) and ready():p.symlink_to(d)
+    if not os.path.lexists(p) and ready():
+        if not p.parent.exists():p.parent.mkdir(parents=True,exist_ok=True)
+        p.symlink_to(d)
 if online and not ready() and not test:sys.exit(1)
 if online:(v/'日志/守护服务').mkdir(parents=True,exist_ok=True)
 for name,target in [('Codex','codex-projects'),('Gemini','AI/Gemini/项目'),('Claude','cloude/项目'),('其他','AI/其他项目')]:
-    if name=='Codex':attempt(project,h/'Documents/Codex',v/target,True)
-    attempt(project,h/'AI离线项目'/name,v/target,False)
-attempt(project,sup/'Claude/CoworkFallback',v/'cloude/文件/Cowork',False)
+    if name=='Codex':attempt(project,h/'Documents/Codex',v/target)
+    attempt(project,h/'AI离线项目'/name,v/target)
+if (sup/'Claude').is_dir():
+    attempt(project,sup/'Claude/CoworkFallback',v/'cloude/文件/Cowork')
 if not online or test:sys.exit()
 def version(app):
     return plistlib.loads((P('/Applications')/(app+'.app/Contents/Info.plist')).read_bytes())['CFBundleShortVersionString']
