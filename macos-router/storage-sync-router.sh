@@ -714,19 +714,6 @@ if [ -d "$HOME_ROOT/Library/Application Support/Claude" ]; then
 fi
 
 # 5. Electron / Chromium 桌面软件通用缓存引擎
-# ONLYOFFICE 的插件、工具包、字体和词典随 data 整体迁移，保留插件的相对路径。
-# 离线时先恢复本地目录，重连后在程序退出时先合并缓存，再合并其父目录。
-if ! /usr/bin/pgrep -x ONLYOFFICE >/dev/null 2>&1; then
-  oo_base="$HOME_ROOT/Library/Application Support/asc.onlyoffice.ONLYOFFICE"
-  if is_volume_mounted && [ -d "$oo_base/data" ] && [ ! -L "$oo_base/data" ]; then
-    route_if_present "$oo_base/data/cache" "$VOL/缓存/ONLYOFFICE/cache"
-  fi
-  if ! is_volume_mounted || [ ! -d "$oo_base/data/cache" ] || [ -L "$oo_base/data/cache" ]; then
-    route_if_present "$oo_base/data" "$VOL/软件/ONLYOFFICE/data"
-  fi
-  route_if_present "$oo_base/addon" "$VOL/软件/ONLYOFFICE/addon"
-  route_if_present "$oo_base/recovery" "$VOL/办公文档/.ONLYOFFICE/recovery"
-fi
 route_electron_app_caches "$HOME_ROOT/Library/Application Support/antigravity" "$VOL/AI/Gemini/Data/app-cache"
 route_electron_app_caches "$HOME_ROOT/Library/Application Support/Antigravity IDE" "$VOL/antigravity/缓存/IDE-app-cache"
 route_electron_app_caches "$HOME_ROOT/Library/Application Support/Codex" "$VOL/codex-data/app-cache"
