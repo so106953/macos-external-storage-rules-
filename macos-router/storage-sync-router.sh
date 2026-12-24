@@ -814,6 +814,12 @@ route_codex_graphics() {
     if [ -L "$src" ]; then
       [ "$(readlink "$src")" = "$dst" ] || continue
     elif [ -d "$src" ] && is_volume_mounted; then
+      # 后台任务的 lsof 可能看不到其他应用的映射文件，运行中不切换图形缓存。
+      if [ -z "${ROUTER_TEST_HOME:-}" ]; then
+        local processes
+        processes="$(/bin/ps -axo comm=)" || return 0
+        if [[ "$processes" == *"/ChatGPT.app/Contents/"* || "$processes" == *"/Codex.app/Contents/"* ]]; then return 0; fi
+      fi
       if is_path_in_use "$src" || is_path_in_use "$dst"; then continue; fi
     fi
     route_if_present "$src" "$dst"
