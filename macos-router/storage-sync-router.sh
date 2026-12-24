@@ -804,6 +804,22 @@ route_cache_dir "$HOME_ROOT/.codex/cache" "$VOL/codex-data/cache"
 route_electron_app_caches "$HOME_ROOT/Library/Application Support/antigravity" "$VOL/AI/Gemini/Data/app-cache"
 route_electron_app_caches "$HOME_ROOT/Library/Application Support/Antigravity IDE" "$VOL/antigravity/缓存/IDE-app-cache"
 route_electron_app_caches "$HOME_ROOT/Library/Application Support/Codex" "$VOL/codex-data/app-cache"
+# 默认用户的图形缓存与顶层缓存分开。正在占用时不复制缓存索引。
+route_codex_graphics() {
+  local p="$HOME_ROOT/Library/Application Support/Codex/Default" n src dst
+  [ -d "$p" ] && [ ! -L "$p" ] || return 0
+  for n in DawnGraphiteCache DawnWebGPUCache GPUCache; do
+    src="$p/$n"
+    dst="$VOL/codex-data/app-cache/Default/$n"
+    if [ -L "$src" ]; then
+      [ "$(readlink "$src")" = "$dst" ] || continue
+    elif [ -d "$src" ] && is_volume_mounted; then
+      if is_path_in_use "$src" || is_path_in_use "$dst"; then continue; fi
+    fi
+    route_if_present "$src" "$dst"
+  done
+}
+route_codex_graphics
 route_electron_app_caches "$HOME_ROOT/Library/Application Support/Claude" "$VOL/cloude/缓存"
 route_electron_app_caches "$HOME_ROOT/Library/Application Support/微信开发者工具" "$VOL/缓存/微信开发者工具/app-cache"
 route_electron_app_caches "$HOME_ROOT/Library/Application Support/com.meta.endo" "$VOL/缓存/Muse-app-cache"
@@ -1034,6 +1050,9 @@ def sweep(root,archive=False):
     if not root.is_dir() or root.is_symlink() or root.resolve()!=root: return
     for folder,dirs,files in os.walk(root):
         d=Path(folder)
+        # 小豆的普通日志关闭后归档，断盘等待期间和外置归档均不按 15 分钟清除。
+        if archive and d==root:
+            dirs[:]=[n for n in dirs if n!='com.openai.codex']
         dirs[:]=[n for n in dirs if n.lower() not in excluded and not (d/n).is_symlink()]
         if 'CURRENT' in files or any(n.startswith('MANIFEST-') for n in files):
             dirs.clear()
@@ -1049,7 +1068,7 @@ def sweep(root,archive=False):
 if online:
     sweep(vol/'日志',True)
 local=home/'Library/Logs'
-for name in ('com.openai.codex','Antigravity','Claude','Antigravity IDE'):
+for name in ('Antigravity','Claude','Antigravity IDE'):
     sweep(local/name)
 for name in ('antigravity','antigravity-ide'):
     sweep(home/'.gemini'/name/'log')
