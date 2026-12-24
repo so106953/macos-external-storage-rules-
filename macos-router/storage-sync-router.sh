@@ -643,6 +643,102 @@ sync_ai_sessions
 # 离线项目回迁、同名合并、冷缓存与已安装版本归档
 route_mode=off
 is_volume_mounted && route_mode=on
+if [ -z "${ROUTER_TEST_HOME:-}" ] && [ -s "$STATE_DIR/volume.uuid" ]; then
+  /usr/bin/python3 -B - "$HOME_ROOT" "$VOL" "$route_mode" "" <<'PY_CODEX_RUNTIME'
+# 只处理可重新安装的工具运行包，不移动账号、数据库、锁文件或项目。
+import os,sys,subprocess as sp,ctypes,stat,hashlib,shutil,tempfile
+from pathlib import Path as P
+h,v=map(P,sys.argv[1:3])
+test=bool(sys.argv[4])
+online=sys.argv[3]=='on' and (test or os.path.ismount(v))
+root=v/'codex-data/工具运行包'
+def idle(p):
+    r=sp.run(['/usr/sbin/lsof','-nP','-t','+D',str(p)],capture_output=True)
+    return r.returncode==1 and not (r.stdout or r.stderr)
+def ready():
+    return online and (test or os.path.ismount(v)) and root.resolve()==root and root.stat().st_dev==v.stat().st_dev
+def swap(a,b):
+    lib=ctypes.CDLL(None,use_errno=True)
+    if lib.renamex_np(os.fsencode(a),os.fsencode(b),2):
+        raise OSError(ctypes.get_errno(),'交换失败')
+def tree(folder,full):
+    result={}
+    def walk(p):
+        s=p.lstat()
+        k=p.relative_to(folder)
+        if stat.S_ISLNK(s.st_mode):
+            result[k]=('link',os.readlink(p))
+        elif stat.S_ISDIR(s.st_mode):
+            result[k]=('dir',s.st_mode&0o777)
+            for child in p.iterdir():walk(child)
+        elif stat.S_ISREG(s.st_mode):
+            data=(s.st_ino,s.st_mtime_ns,s.st_ctime_ns)
+            if full:
+                digest=hashlib.sha256()
+                with p.open('rb') as f:
+                    for b in iter(lambda:f.read(1048576),b''):digest.update(b)
+                data=digest.digest()
+            result[k]=(s.st_mode&0o777,s.st_size,data)
+        else:raise OSError('存在特殊文件')
+    walk(folder)
+    return result
+def clear(p):
+    for folder,ds,fs in os.walk(p):
+        os.chmod(folder,0o700)
+    shutil.rmtree(p)
+def quiet(name):
+    if test:return True
+    procs=sp.check_output(['/bin/ps','-axo','comm='])
+    if name=='runtime-generations':
+        return not any(x in procs for x in (b'/ChatGPT.app/',b'/Codex.app/'))
+    return b'/codex-primary-runtime/' not in procs
+def route(p):
+    name=p.name
+    dst=root/name
+    if not p.parent.is_dir() or p.parent.resolve()!=p.parent:return
+    if p.is_symlink() and os.readlink(p)!=str(dst):return
+    if not online or root.resolve()!=root or dst.is_symlink() or not os.access(v,os.W_OK):
+        if p.is_symlink():p.unlink()
+        return
+    if p.is_symlink() and dst.is_dir():return
+    if p.is_symlink():p.unlink()
+    if not p.exists():
+        if dst.is_dir():p.symlink_to(dst)
+        return
+    if not p.is_dir() or not quiet(name) or not idle(p):return
+    if not any(p.iterdir()) and dst.is_dir():
+        p.rmdir()
+        p.symlink_to(dst)
+        return
+    if name=='codex-primary-runtime' and not (p/'runtime.json').is_file():return
+    if name=='runtime-generations' and not any(p.glob('generation-*/runtime/bin')):return
+    root.mkdir(mode=0o700,exist_ok=True,parents=True)
+    if not ready():return
+    before=tree(p,False)
+    with tempfile.TemporaryDirectory(dir=root) as t:
+        stage=P(t)/'data'
+        if not dst.exists():
+            sp.run(['/usr/bin/ditto',str(p),str(stage)],check=True)
+            if tree(stage,True)!=tree(p,True):raise OSError('校验失败')
+            if not ready() or not quiet(name) or not idle(p) or tree(p,False)!=before:return
+            if dst.exists() or dst.is_symlink():return
+            stage.rename(dst)
+        elif not dst.is_dir() or not idle(dst) or tree(dst,True)!=tree(p,True):
+            return
+    if not ready() or not quiet(name) or not idle(p) or tree(p,False)!=before:return
+    prev=p.parent/('.router-verified-'+name)
+    prev.symlink_to(dst)
+    try:swap(prev,p)
+    except OSError:
+        prev.unlink()
+        raise
+    if ready() and idle(prev) and tree(prev,False)==before and tree(prev,True)==tree(dst,True) and ready():
+        clear(prev)
+for path in [h/'.cache/codex-runtimes/codex-primary-runtime',h/'Library/Application Support/Codex/artifact-sessions/runtime-generations']:
+    try:route(path)
+    except (OSError,sp.SubprocessError) as e:print('[运行包]',path.name,type(e).__name__,file=sys.stderr)
+PY_CODEX_RUNTIME
+fi
 if [ -z "${ROUTER_TEST_HOME:-}" ]; then
 /usr/bin/python3 -B - "$HOME_ROOT" "$VOL" "$route_mode" <<'PY_EXTRA'
 import os,sys,subprocess as sp,plistlib,time,zipfile,json,uuid,stat,shutil,filecmp
