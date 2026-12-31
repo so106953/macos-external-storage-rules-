@@ -62,6 +62,21 @@ if [ -f "$REPO_DIR/rules/AGENTS.md" ] && { [ ! -f "$VOL/AGENTS.md" ] || ! cmp -s
   cp -p "$REPO_DIR/rules/AGENTS.md" "$VOL/AGENTS.md"
 fi
 
+# Finder navigation: keep the fixed rule paths unchanged, but present them together
+# through their existing verified aliases. Reapply Finder flags after cp -p sync.
+hide_linked_root_rule_docs() {
+  local name src link
+  for name in AGENTS.md GEMINI.md 全机软件外置存储规则说明.md 外置存储与跨电脑使用说明.md; do
+    src="$VOL/$name"
+    link="$VOL/00-使用说明与导航/规则说明/$name"
+    if [ -f "$src" ] && [ ! -L "$src" ] && [ -L "$link" ] &&
+       [ "$(readlink "$link")" = "../../$name" ] && [ -f "$link" ]; then
+      /usr/bin/chflags hidden "$src" 2>/dev/null || true
+    fi
+  done
+}
+hide_linked_root_rule_docs
+
 chmod +x \
   "$REPO_DIR/install.sh" \
   "$REPO_DIR/sync-rules-repo.sh" \
