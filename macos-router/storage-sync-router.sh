@@ -1003,7 +1003,40 @@ route_cache_dir "$HOME_ROOT/.npm" "$VOL/缓存/npm"
 route_cache_dir "$HOME_ROOT/Library/Caches/pip" "$VOL/缓存/pip"
 route_cache_dir "$HOME_ROOT/Library/Caches/node-gyp" "$VOL/缓存/node-gyp"
 route_cache_dir "$HOME_ROOT/Library/Caches/com.apple.python" "$VOL/缓存/apple-python"
-route_optional_cache "$HOME_ROOT/Library/Caches/Google" "$HOME_ROOT/Library/Caches/Google/Chrome" "$VOL/缓存/Chrome"
+# Chrome / Office web: external first, broken links fail over, then re-route only while Chrome is closed.
+route_chrome_office_caches() {
+  local profile="$HOME_ROOT/Library/Application Support/Google/Chrome" src dst rel
+  local chrome_running=0
+  if [ -z "${ROUTER_TEST_HOME:-}" ] && /usr/bin/pgrep -x "Google Chrome" >/dev/null 2>&1; then
+    chrome_running=1
+  fi
+  local -a sources destinations
+  sources=("$HOME_ROOT/Library/Caches/Google/Chrome")
+  destinations=("$VOL/缓存/Chrome")
+  for rel in "Default/DawnGraphiteCache" "Default/GPUCache" "Default/Service Worker/CacheStorage" "Default/DawnWebGPUCache" "GraphiteDawnCache" "GPUPersistentCache"; do
+    sources+=("$profile/$rel")
+    destinations+=("$VOL/缓存/Chrome网页游戏/$rel")
+  done
+  local n
+  for ((n=0;n<${#sources[@]};n++)); do
+    src="${sources[n]}";dst="${destinations[n]}"
+    [ -d "$(dirname "$src")" ] || continue
+    if [ -L "$src" ]; then
+      # Do not change unrelated symlinks or valid live links.
+      [ "$(readlink "$src")" = "$dst" ] || continue
+      if ! is_volume_mounted; then
+        rm -f "$src" && mkdir -p "$src"
+      fi
+    elif is_volume_mounted; then
+      # Don't migrate an active browser's cache indexes.
+      [ "$chrome_running" = 0 ] || continue
+      if [ -d "$src" ] || [ -d "$dst" ]; then route_cache_dir "$src" "$dst"; fi
+    elif [ ! -e "$src" ]; then
+      mkdir -p "$src"
+    fi
+  done
+}
+route_chrome_office_caches
 
 route_if_present "$HOME_ROOT/Library/Caches/Yarn" "$VOL/缓存/yarn"
 route_if_present "$HOME_ROOT/Library/pnpm/store" "$VOL/缓存/pnpm-store"
