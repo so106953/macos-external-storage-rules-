@@ -595,6 +595,31 @@ sweep_downloads_to_external() {
   done
 }
 
+# 桌面归档：文件 / 文件夹内任一对象的创建、修改或状态变更距今不足24小时，
+# 一律保留。复制/下载旧文件时即使原始 mtime 被保留，ctime/birthtime 仍可保护新文件。
+desktop_item_ready() {
+  local target="$1" now_ts="$2"
+  /usr/bin/python3 -B - "$target" "$now_ts" <<'PY_DESKTOP_AGE'
+import os, stat, sys
+target, now = sys.argv[1], int(sys.argv[2])
+cutoff = now - 86400
+def eligible(path):
+    s = os.lstat(path)
+    if max(s.st_mtime, s.st_ctime, getattr(s, 'st_birthtime', s.st_ctime)) > cutoff:
+        return False
+    if stat.S_ISLNK(s.st_mode):
+        return True  # 不跟随目录内部的链接
+    if stat.S_ISDIR(s.st_mode):
+        with os.scandir(path) as entries:
+            return all(eligible(entry.path) for entry in entries)
+    return stat.S_ISREG(s.st_mode)
+try:
+    sys.exit(0 if eligible(target) else 1)
+except (OSError, ValueError):
+    sys.exit(1)  # 无法确定年龄时宁可留在桌面
+PY_DESKTOP_AGE
+}
+
 sweep_desktop_to_external() {
   local desk_dir="$HOME_ROOT/Desktop"
   local ext_desk_dir="$VOL/桌面"
@@ -604,7 +629,7 @@ sweep_desktop_to_external() {
   ls "$desk_dir" >/dev/null 2>&1 || return 0
 
   mkdir -p "$ext_desk_dir"
-  local item base dest now_ts newest_mtime
+  local item base dest now_ts
   now_ts="$(/bin/date +%s)"
   for item in "$desk_dir"/*; do
     [ -e "$item" ] || continue
@@ -618,15 +643,9 @@ sweep_desktop_to_external() {
     if is_path_in_use "$item"; then
       continue
     fi
-    if [ "${ROUTER_DISABLE_RECENT_CHECK:-0}" != "1" ]; then
-      if [ -d "$item" ]; then
-        newest_mtime="$(/usr/bin/find "$item" -exec /usr/bin/stat -f %m {} + 2>/dev/null | /usr/bin/sort -nr | /usr/bin/head -n 1)"
-      else
-        newest_mtime="$(/usr/bin/stat -f %m "$item" 2>/dev/null || echo 0)"
-      fi
-      if [[ "$newest_mtime" =~ ^[0-9]+$ ]] && [ $((now_ts - newest_mtime)) -lt 30 ]; then
-        continue
-      fi
+    # 测试环境外不允许绕过 24 小时保护。
+    if [ -z "${ROUTER_TEST_HOME:-}" ] || [ "${ROUTER_DISABLE_RECENT_CHECK:-0}" != "1" ]; then
+      desktop_item_ready "$item" "$now_ts" || continue
     fi
     dest="$ext_desk_dir/$base"
     if [ -e "$dest" ]; then

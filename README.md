@@ -59,7 +59,7 @@
 - 以后只需把想卸载的软件**直接拖进废纸篓**，经过 60 秒防更新误判缓冲确认后，后台会自动清空它在内置盘（`Application Support`、`Caches`、`Preferences`、`Saved Application State`、`HTTPStorages`、`WebKit`、`Logs`、`Containers` 沙盒容器及 `LaunchAgents` 后台自启项）和外置盘游戏运行数据中的全部残留；清理记录保存在 `~/Library/Logs/auto-uninstall-cleanup.log`。
 
 ### 7. 桌面文件自动归档至外置盘
-- 守护服务监听 `~/Desktop` 目录：插着外置盘 `wenjian` 时，放到桌面的普通文件与文件夹在**静止超过 30 秒且未被任何程序打开**后，会自动完整归档至 **`/Volumes/wenjian/桌面`**（重名自动加时间戳，不覆盖原文件；拔掉外置盘时留在桌面正常使用，下次插盘自动归档）。
+- 守护服务监听 `~/Desktop` 目录：插着外置盘 `wenjian` 时，放到桌面的普通文件与文件夹在**创建、修改或状态变更后满 24 小时且未被任何程序打开**（文件夹以其中最新变更为准）后，会自动完整归档至 **`/Volumes/wenjian/桌面`**（重名自动加时间戳，不覆盖原文件；拔掉外置盘时留在桌面正常使用，下次插盘自动归档）。
 
 ---
 
